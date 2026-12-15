@@ -94,6 +94,8 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
     <a href="#s10" data-nav="s10"><b>10</b> Text-to-SQL</a>
     <a href="#s11" data-nav="s11"><b>11</b> Semantic cache</a>
     <a href="#s12" data-nav="s12"><b>12</b> Multi-agent (A2A)</a>
+    <a href="#s13" data-nav="s13"><b>13</b> Model gateway</a>
+    <a href="#s14" data-nav="s14"><b>14</b> Long-term memory</a>
   </nav>
 
   <main class="guide" id="main">
@@ -110,7 +112,7 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
     <section class="topic" id="s0">
       <div class="pagehead">
         <h1><span class="num">0</span> The common chassis: ChatClient and advisors</h1>
-        <p class="usecase">Shared by all twelve demos.</p>
+        <p class="usecase">Shared by all fourteen demos.</p>
       </div>
 
       <h2>The idea</h2>
@@ -411,9 +413,57 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
       <h2>Behind the scenes · ask</h2>
       <ol class="steps">
         <li><span><code>RetrievalAugmentationAdvisor</code> takes the user's question. An optional <code>RewriteQueryTransformer</code> can rephrase vague questions first; it's off by default because it costs an extra LLM call.</span></li>
-        <li><span><code>VectorStoreDocumentRetriever</code> embeds the question and searches for the top 4 chunks with similarity ≥ 0.55. If the UI sets a category, the request carries the filter <code>category == 'IT'</code>, which Spring AI translates from its portable filter language into a JSONB predicate in SQL. The category comes from an enum, so user text never reaches the filter.</span></li>
+        <li><span><code>RetrievalService</code> finds the top 4 chunks: vector search (similarity ≥ 0.55), keyword search, or both fused (the default, see <i>Hybrid search and reranking</i> below). If the UI sets a category, vector search gets the filter <code>category == 'IT'</code>, which Spring AI translates from its portable filter language into a JSONB predicate in SQL, and keyword search gets the same condition in its own SQL. The category comes from an enum, so user text never reaches a filter.</span></li>
         <li><span><code>ContextualQueryAugmenter</code> formats the chunks as numbered sources (<code>[1] (it-security-policy.md) …</code>) into a template with rules: cite like [1], use only these sources, and reply with an exact "not found" sentence otherwise. If <i>no</i> chunk passed the threshold, a different template makes the model say "I couldn't find that in the Acme handbook documents."</span></li>
-        <li><span>The retrieved chunks travel back in the response context (<code>DOCUMENT_CONTEXT</code>). The service turns them into citations with their similarity scores and marks a source <b>cited</b> when the answer contains its [n].</span></li>
+        <li><span>The retrieved chunks travel back in the response context (<code>DOCUMENT_CONTEXT</code>). The service turns them into citations with the rank each retriever gave them (and the rerank score, if any) and marks a source <b>cited</b> when the answer contains its [n].</span></li>
+      </ol>
+
+      <h2>Hybrid search and reranking</h2>
+      <p>Embeddings capture meaning but blur exact tokens. "Who answers on ext. 4357?" has almost no <i>meaning</i> for an embedding model to match, while the handbook contains the literal string. Classic keyword search has the opposite weakness: it can't tell that "vacation" and "annual leave" are the same thing. <b>Hybrid search</b> runs both and merges the results, and a <b>reranker</b> then re-reads the best candidates against the question. Most production RAG systems now use both stages.</p>
+      <figure>
+        <div class="fig-scroll">
+          <svg class="dg" viewBox="0 0 960 222" role="img" aria-label="The question goes to vector search and keyword search. Their results are merged with reciprocal rank fusion. Without reranking the top 4 go into the prompt; with reranking a reranker re-scores the candidates first.">
+            <defs>
+              <marker id="m3h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker>
+              <marker id="m3ha" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk-acc"/></marker>
+            </defs>
+            <rect x="20" y="72" width="120" height="56" rx="7" class="nd"/>
+            <text x="80" y="96" text-anchor="middle" class="t-b">Question</text>
+            <text x="80" y="112" text-anchor="middle" class="t-sub">+ category</text>
+            <rect x="180" y="20" width="230" height="56" rx="7" class="nd"/>
+            <text x="295" y="44" text-anchor="middle" class="t-b">Vector search</text>
+            <text x="295" y="60" text-anchor="middle" class="t-sub">pgvector · cosine ≥ 0.55 · top 12</text>
+            <rect x="180" y="124" width="230" height="56" rx="7" class="nd"/>
+            <text x="295" y="148" text-anchor="middle" class="t-b">Keyword search</text>
+            <text x="295" y="164" text-anchor="middle" class="t-sub">Postgres full-text · GIN · top 12</text>
+            <path d="M140,100 H160 V48 H178" class="ed" marker-end="url(#m3h)"/>
+            <path d="M140,100 H160 V152 H178" class="ed" marker-end="url(#m3h)"/>
+            <rect x="450" y="72" width="200" height="56" rx="7" class="nd-acc"/>
+            <text x="550" y="96" text-anchor="middle" class="t-b">Reciprocal rank fusion</text>
+            <text x="550" y="112" text-anchor="middle" class="t-sub t-mono">Σ 1 / (60 + rank)</text>
+            <path d="M410,48 H430 V92 H448" class="ed" marker-end="url(#m3h)"/>
+            <path d="M410,152 H430 V108 H448" class="ed" marker-end="url(#m3h)"/>
+            <rect x="790" y="72" width="150" height="56" rx="7" class="nd"/>
+            <text x="865" y="96" text-anchor="middle" class="t-b">Top 4 → prompt</text>
+            <text x="865" y="112" text-anchor="middle" class="t-sub">numbered sources</text>
+            <line x1="650" y1="100" x2="788" y2="100" class="ed" marker-end="url(#m3h)"/>
+            <text x="720" y="92" text-anchor="middle" class="t-sub">rerank off</text>
+            <rect x="680" y="150" width="200" height="56" rx="7" class="nd-llm"/>
+            <text x="780" y="174" text-anchor="middle" class="t-b">Reranker</text>
+            <text x="780" y="190" text-anchor="middle" class="t-sub">LLM judge or cross-encoder</text>
+            <path d="M600,128 V178 H678" class="ed-acc" marker-end="url(#m3ha)"/>
+            <text x="608" y="166" class="t-sub t-acc">rerank on</text>
+            <line x1="840" y1="150" x2="840" y2="130" class="ed-acc" marker-end="url(#m3ha)"/>
+          </svg>
+        </div>
+        <figcaption>Fusion works on ranks, not scores, so cosine similarity and <code>ts_rank</code> never need to be put on one scale. A chunk found by both retrievers rises to the top.</figcaption>
+      </figure>
+      <ol class="steps">
+        <li><span><b>Keyword search</b> uses Postgres's own full-text search over Spring AI's <code>vector_store</code> table, so no second search engine is needed. <code>RetrievalService</code> creates a GIN expression index on <code>to_tsvector('english', content)</code> at startup (the table is Spring AI's, so this can't be a Flyway migration). The question becomes stemmed lexemes without stop words, OR-ed into a <code>tsquery</code> and ranked with <code>ts_rank_cd</code>.</span></li>
+        <li><span>A chunk sharing one common word with a long question isn't a real match, so a keyword hit must contain at least 30% of the question's terms (<code>acme.rag.keyword-min-coverage</code>).</span></li>
+        <li><span><b>Reciprocal rank fusion</b> gives each chunk <code>1 / (60 + rank)</code> for every list it appears in and keeps the best 4.</span></li>
+        <li><span><b>Reranking</b> (off by default, a checkbox in the UI) retrieves 12 fused candidates and lets a <code>Reranker</code> choose the best 4. It plugs into Spring AI's RAG pipeline as a <code>DocumentPostProcessor</code>. <code>LlmReranker</code> asks the chat model to score every candidate 0–10 in one structured-output call and drops chunks below 3, so an off-topic question ends with no context and a clean "not found". <code>ApiReranker</code> calls a <b>cross-encoder</b> (for example <code>bge-reranker-v2-m3</code>) through the Cohere-compatible <code>POST /rerank</code> API served by Cohere, Jina, Voyage, vLLM and llama.cpp: more precise than comparing two embeddings, and much cheaper than an LLM call.</span></li>
+        <li><span><b>Compare retrieval strategies</b> on the RAG page runs vector, keyword, hybrid and (optionally) reranked retrieval for one question side by side, with each chunk's rank per retriever. No answer is generated.</span></li>
       </ol>
       <h2>Design decisions and lessons</h2>
       <ul class="notes">
@@ -421,9 +471,11 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
         <li>The vector dimension (768) is fixed when the table is created. A different embedding model means re-creating the table and re-ingesting, which the <code>force=true</code> option supports.</li>
         <li>Small models sometimes answer correctly but cite the wrong [n]. Demo 9 measures this.</li>
         <li>nomic-embed-text retrieves better with task prefixes (<code>search_query:</code> / <code>search_document:</code>). They're left out to keep the code provider-neutral.</li>
+        <li>Hybrid helps most with exact identifiers (extensions, product names, error codes, policy numbers) and short queries. On long natural-language questions vector search alone is usually close.</li>
+        <li>The semantic cache scope includes the retrieval mode and reranking, so an answer found one way is never served for another. An LLM reranker costs one model call per question: measure with demo 9 before making it the default.</li>
       </ul>
       <h2>In the code</h2>
-      <ul class="files"><li><code>rag/IngestionService.java</code></li><li><code>rag/PolicyQaService.java</code></li><li><code>rag/HandbookLoader.java</code></li><li><code>demo/handbook/*</code></li></ul>
+      <ul class="files"><li><code>rag/IngestionService.java</code></li><li><code>rag/PolicyQaService.java</code></li><li><code>rag/RetrievalService.java</code></li><li><code>rag/LlmReranker.java</code></li><li><code>rag/ApiReranker.java</code></li><li><code>rag/HandbookLoader.java</code></li><li><code>demo/handbook/*</code></li><li><code>test/…/HybridRetrievalIT.java</code></li></ul>
     </section>
 
     <!-- ===================================================================== 4 -->
@@ -721,8 +773,17 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
         <li>Instructions that matter belong in the system prompt, because in native mode the model doesn't see the schema's descriptions. That's how German formats (<code>1.504,80</code>, <code>02.10.2026</code>) get normalized correctly.</li>
         <li>Relative dates ("next Wednesday") are hard for a 4B model even with explicit rules. A production version would resolve them in code from the meeting date.</li>
       </ul>
+      <h2>Image input: scanned and photographed invoices</h2>
+      <p>Many invoices arrive as scans or phone photos. The old pipeline was OCR, then text extraction, and OCR loses the layout: which number belongs to which column, which one sits in the totals box. A <b>vision-language model</b> reads the image itself, so <code>extractInvoiceImage</code> sends the picture with the same schema, validation and retry loop as the text path.</p>
+      <ol class="steps">
+        <li><span><code>POST /api/extract/invoice-image</code> accepts a PNG, JPEG or WebP upload.</span></li>
+        <li><span>The image is attached to the user message: <code>.user(u -&gt; u.text("Extract the invoice…").media(mimeType, resource))</code>. Spring AI sends it as an <code>image_url</code> content part with a base64 <code>data:</code> URL, which LM Studio and hosted OpenAI-compatible APIs accept.</span></li>
+        <li><span>Images go to a separate ChatClient whose default options name the vision model (<code>acme.llm.vision-model</code>, default <code>qwen/qwen3-vl-4b</code>). Text extraction keeps the smaller chat model. With the <code>openai</code> profile both default to the same model, because current hosted models accept images.</span></li>
+        <li><span>A retry after a validation failure sends the image again, together with the rule that failed.</span></li>
+      </ol>
+      <p>Load a vision model in LM Studio with <code>lms get qwen/qwen3-vl-4b</code> (check the exact id with <code>lms ls</code>), or set <code>VISION_MODEL</code> to one you have. The demo page has a sample scan.</p>
       <h2>In the code</h2>
-      <ul class="files"><li><code>extraction/ExtractionService.java</code></li><li><code>extraction/Invoice.java</code></li><li><code>extraction/TotalsMatch.java</code></li><li><code>extraction/MeetingNotes.java</code></li></ul>
+      <ul class="files"><li><code>extraction/ExtractionService.java</code></li><li><code>extraction/ExtractionController.java</code></li><li><code>extraction/Invoice.java</code></li><li><code>extraction/TotalsMatch.java</code></li><li><code>extraction/MeetingNotes.java</code></li><li><code>test/…/VisionExtractionTest.java</code></li></ul>
     </section>
 
     <!-- ===================================================================== 7 -->
@@ -1260,6 +1321,163 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
       </ul>
       <h2>In the code</h2>
       <ul class="files"><li><code>procurement-agent/…/ProcurementAgentExecutor.java</code></li><li><code>procurement-agent/…/ProcurementTools.java</code></li><li><code>procurement-agent/…/AgentConfig.java</code></li><li><code>ai-app/…/a2a/ProcurementAgentClient.java</code></li><li><code>ai-app/…/helpdesk/HelpdeskTools.java</code></li><li><code>procurement-agent/test/…/A2AProtocolTest.java</code></li></ul>
+    </section>
+
+    <!-- ===================================================================== 13 -->
+    <section class="topic" id="s13">
+      <div class="pagehead">
+        <h1><span class="num">13</span> Model gateway: routing, fallback and budgets</h1>
+        <p class="usecase">Use case: Acme's internal AI gateway. Every team's requests go through one place that picks the model, survives outages and keeps each team inside its daily token budget.</p>
+        <a class="deeplink" href="/#gateway">Open demo 13 →</a>
+      </div>
+
+      <h2>The idea</h2>
+      <p>Once several teams use AI, three questions come up that no single feature can answer:</p>
+      <ul class="notes">
+        <li><b>Which model?</b> Sending everything to the biggest model is simple and expensive. Most traffic (lookups, short answers, rewording) is answered just as well by a small model at a fraction of the cost and latency.</li>
+        <li><b>What if it's down?</b> Model servers time out, get rate-limited, or have the model unloaded. A single dependency is a single point of failure.</li>
+        <li><b>Who pays?</b> Without per-team accounting and limits, one runaway script spends the month's budget.</li>
+      </ul>
+      <p>A <b>model gateway</b> answers all three in one place, in front of the models. Features depend on the gateway, not on a model, so tiers, prices and limits are configuration.</p>
+
+      <figure>
+        <div class="fig-scroll">
+          <svg class="dg" viewBox="0 0 960 250" role="img" aria-label="A request goes to the tier router, then to the token budget advisor, which rejects over-budget teams with 429, caps the answer length and books usage in the ai_usage table. The request then goes to the fast or the strong tier; if one fails, the other answers.">
+            <defs>
+              <marker id="m13" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker>
+              <marker id="m13w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk-warn"/></marker>
+            </defs>
+            <rect x="20" y="92" width="120" height="56" rx="7" class="nd"/>
+            <text x="80" y="116" text-anchor="middle" class="t-b">Request</text>
+            <text x="80" y="132" text-anchor="middle" class="t-sub">team + prompt</text>
+            <rect x="170" y="92" width="160" height="56" rx="7" class="nd-acc"/>
+            <text x="250" y="116" text-anchor="middle" class="t-b t-mono">TierRouter</text>
+            <text x="250" y="132" text-anchor="middle" class="t-sub">rules or LLM</text>
+            <line x1="140" y1="120" x2="168" y2="120" class="ed" marker-end="url(#m13)"/>
+            <rect x="360" y="92" width="210" height="56" rx="7" class="nd-acc"/>
+            <text x="465" y="116" text-anchor="middle" class="t-b t-mono">TokenBudgetAdvisor</text>
+            <text x="465" y="132" text-anchor="middle" class="t-sub">cap maxTokens · book usage</text>
+            <line x1="330" y1="120" x2="358" y2="120" class="ed" marker-end="url(#m13)"/>
+            <text x="465" y="80" text-anchor="middle" class="t-sub t-warn">over budget → 429, no model call</text>
+            <rect x="360" y="190" width="210" height="46" rx="7" class="nd"/>
+            <text x="465" y="210" text-anchor="middle" class="t-b t-mono">ai_usage</text>
+            <text x="465" y="226" text-anchor="middle" class="t-sub">tokens · cost per team per day</text>
+            <line x1="465" y1="148" x2="465" y2="188" class="ed dash" marker-start="url(#m13)" marker-end="url(#m13)"/>
+            <rect x="630" y="30" width="210" height="56" rx="7" class="nd-llm"/>
+            <text x="735" y="54" text-anchor="middle" class="t-b">FAST tier</text>
+            <text x="735" y="70" text-anchor="middle" class="t-sub">small model · cheap</text>
+            <rect x="630" y="154" width="210" height="56" rx="7" class="nd-llm"/>
+            <text x="735" y="178" text-anchor="middle" class="t-b">STRONG tier</text>
+            <text x="735" y="194" text-anchor="middle" class="t-sub">large model · pricey</text>
+            <path d="M570,112 H600 V58 H628" class="ed" marker-end="url(#m13)"/>
+            <text x="735" y="22" text-anchor="middle" class="t-sub">routed here: short · direct</text>
+            <path d="M570,128 H600 V182 H628" class="ed" marker-end="url(#m13)"/>
+            <text x="735" y="228" text-anchor="middle" class="t-sub">routed here: analysis · code · long</text>
+            <line x1="790" y1="88" x2="790" y2="152" class="ed-warn dash" marker-start="url(#m13w)" marker-end="url(#m13w)"/>
+            <text x="800" y="116" class="t-sub t-warn">fallback on error</text>
+            <text x="800" y="132" class="t-sub t-warn">circuit open 30 s</text>
+          </svg>
+        </div>
+        <figcaption>Routing picks the tier, the budget advisor decides whether the team may spend, and fallback keeps answering when a tier is down. A budget rejection is never retried on another tier.</figcaption>
+      </figure>
+
+      <h2>Behind the scenes</h2>
+      <ol class="steps">
+        <li><span><code>ModelGateway.ask(team, prompt, tier)</code> asks <code>TierRouter</code> for a tier unless the caller chose one. The <b>rules</b> router (default) sends a prompt to the strong tier when it is long (over 700 characters), contains code, asks for analysis (compare, trade-offs, recommend, step by step…) or asks three or more questions; everything else goes to the fast tier. The reason is returned, so routing is explainable. With <code>acme.gateway.router=llm</code> the fast model classifies the request with structured output, and the rules take over if that call fails.</span></li>
+        <li><span>The gateway calls the chosen tier with <code>.options(ChatOptions.builder().model(...))</code> and the team and tier as advisor parameters. Tier models and prices come from <code>acme.gateway.fast</code> / <code>strong</code>.</span></li>
+        <li><span><code>TokenBudgetAdvisor</code> runs inside that call. It estimates the prompt's tokens and compares them with the team's remaining daily budget from <code>ai_usage</code>. If the team can't afford the prompt plus a minimal answer, it throws <code>BudgetExceededException</code> <b>before any model call</b>: HTTP 429 with <code>Retry-After</code> (midnight UTC). Otherwise it caps <code>maxTokens</code> at the smaller of the tier's limit and what the team can still afford.</span></li>
+        <li><span>After the call, the advisor books the provider-reported token usage (or an estimate when the server reports none) and the cost at the tier's prices, and returns a <code>Booking</code> in the response context.</span></li>
+        <li><span>If the call fails (a model client error, a timeout, a model that isn't loaded), the gateway records the attempt, <b>opens the circuit</b> for that tier for 30 seconds and retries on the other tier. While a circuit is open the tier is skipped without waiting for another timeout.</span></li>
+        <li><span>The response lists every attempt (tier, model, outcome, error, time), the routing decision and the booking. Counters <code>acme.gateway.calls{tier, outcome}</code>, <code>acme.gateway.fallbacks{from, to}</code> and <code>acme.gateway.rejected{reason}</code> go to Prometheus.</span></li>
+      </ol>
+      <p>The demo page has a <b>Simulate outage</b> switch per tier to show fallback and the circuit breaker without stopping LM Studio, and the marketing team has a 3,000-token budget, so the 429 is a few clicks away.</p>
+
+      <h2>Design decisions and lessons</h2>
+      <ul class="notes">
+        <li>Default local tiers are <code>qwen3-1.7b</code> (fast) and <code>qwen3-4b</code> (strong). On a 4 GB GPU LM Studio swaps models on demand, so the first call to a tier is slow. With the <code>openai</code> profile, set <code>OPENAI_FAST_MODEL</code>, <code>OPENAI_STRONG_MODEL</code> and the real prices.</li>
+        <li>Token estimates (4 characters per token) are only for the up-front check and for servers that report no usage. A tokenizer library such as JTokkit gives exact counts for a known model.</li>
+        <li>Budgets here are per team and per day, kept in Postgres. Real gateways add per-user limits, requests-per-minute rate limits and monthly money budgets; the advisor is the place for them.</li>
+        <li>Dedicated gateways (LiteLLM, Portkey, Kong AI Gateway, cloud API gateways) do the same as a separate service. Doing it in-app with an advisor keeps the demo self-contained and shows the moving parts.</li>
+      </ul>
+      <h2>In the code</h2>
+      <ul class="files"><li><code>gateway/ModelGateway.java</code></li><li><code>gateway/TierRouter.java</code></li><li><code>gateway/TokenBudgetAdvisor.java</code></li><li><code>gateway/UsageLedger.java</code></li><li><code>gateway/GatewayController.java</code></li><li><code>db/migration/V4__gateway_usage.sql</code></li><li><code>test/…/ModelGatewayIT.java</code></li><li><code>test/…/TierRouterTest.java</code></li></ul>
+    </section>
+
+    <!-- ===================================================================== 14 -->
+    <section class="topic" id="s14">
+      <div class="pagehead">
+        <h1><span class="num">14</span> Long-term memory</h1>
+        <p class="usecase">Use case: Ava, the support assistant from demo 1, remembers the customer across conversations, and the customer can see and delete what she remembers.</p>
+        <a class="deeplink" href="/#memory">Open demo 14 →</a>
+      </div>
+
+      <h2>The idea</h2>
+      <p>Demo 1's memory is <b>short-term</b>: the messages of one conversation, replayed into each call. Start a new conversation and Ava knows nothing. <b>Long-term memory</b> is what the assistant knows <i>about the customer</i> (name, plan, devices, open problems, preferences), kept as short facts in its own store and brought into every new conversation. Three things make it work in practice:</p>
+      <ul class="notes">
+        <li><b>Selective writing.</b> Only durable facts are stored, not every message. A model decides, because "worth remembering" is a judgment call.</li>
+        <li><b>Updating, not just appending.</b> "I upgraded to Ultra" must <i>replace</i> "is on the Pro plan", or the assistant will contradict itself.</li>
+        <li><b>Control.</b> The customer can see every memory and delete any or all of them (the GDPR right to erasure). Sensitive data never gets stored.</li>
+      </ul>
+
+      <figure>
+        <div class="fig-scroll">
+          <svg class="dg" viewBox="0 0 960 236" role="img" aria-label="Before the call, the customer's memories are recalled from the long_term_memory table and added to the system prompt. After the model answers, the memory extractor picks facts to remember, replace or forget, and they are written back with PII masked.">
+            <defs>
+              <marker id="m14" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker>
+              <marker id="m14a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk-acc"/></marker>
+            </defs>
+            <rect x="20" y="30" width="140" height="56" rx="7" class="nd"/>
+            <text x="90" y="54" text-anchor="middle" class="t-b">Customer message</text>
+            <text x="90" y="70" text-anchor="middle" class="t-sub">new or old conversation</text>
+            <rect x="200" y="30" width="210" height="56" rx="7" class="nd-acc"/>
+            <text x="305" y="54" text-anchor="middle" class="t-b">Recall</text>
+            <text x="305" y="70" text-anchor="middle" class="t-sub">profile facts + similar memories</text>
+            <line x1="160" y1="58" x2="198" y2="58" class="ed" marker-end="url(#m14)"/>
+            <rect x="460" y="30" width="200" height="56" rx="7" class="nd-llm"/>
+            <text x="560" y="54" text-anchor="middle" class="t-b">LLM answers</text>
+            <text x="560" y="70" text-anchor="middle" class="t-sub">+ chat history (demo 1)</text>
+            <line x1="410" y1="58" x2="458" y2="58" class="ed-acc" marker-end="url(#m14a)"/>
+            <text x="434" y="22" text-anchor="middle" class="t-sub t-acc">system prompt</text>
+            <rect x="710" y="30" width="230" height="56" rx="7" class="nd"/>
+            <text x="825" y="54" text-anchor="middle" class="t-b">Reply</text>
+            <text x="825" y="70" text-anchor="middle" class="t-sub">+ what was recalled and changed</text>
+            <line x1="660" y1="58" x2="708" y2="58" class="ed" marker-end="url(#m14)"/>
+            <rect x="460" y="160" width="200" height="56" rx="7" class="nd-acc"/>
+            <text x="560" y="184" text-anchor="middle" class="t-b t-mono">MemoryExtractor</text>
+            <text x="560" y="200" text-anchor="middle" class="t-sub">remember · replaces · forget</text>
+            <line x1="560" y1="86" x2="560" y2="158" class="ed" marker-end="url(#m14)"/>
+            <text x="568" y="126" class="t-sub">after the answer</text>
+            <rect x="200" y="160" width="210" height="56" rx="7" class="nd"/>
+            <text x="305" y="184" text-anchor="middle" class="t-b t-mono">long_term_memory</text>
+            <text x="305" y="200" text-anchor="middle" class="t-sub">pgvector · per customer · PII masked</text>
+            <line x1="460" y1="188" x2="412" y2="188" class="ed" marker-end="url(#m14)"/>
+            <text x="436" y="230" text-anchor="middle" class="t-sub">add / replace / delete</text>
+            <line x1="305" y1="160" x2="305" y2="88" class="ed" marker-end="url(#m14)"/>
+            <text x="313" y="126" class="t-sub">search · this customer only</text>
+          </svg>
+        </div>
+        <figcaption>Two advisors on one ChatClient: <code>MessageChatMemoryAdvisor</code> replays the conversation, <code>LongTermMemoryAdvisor</code> brings in what is known about the customer and writes back what was learned.</figcaption>
+      </figure>
+
+      <h2>Behind the scenes</h2>
+      <ol class="steps">
+        <li><span><code>MemoryAssistantService</code> builds a ChatClient with demo 1's system prompt and two advisors: <code>MessageChatMemoryAdvisor</code> (short-term, per conversation) and <code>LongTermMemoryAdvisor</code> (per customer).</span></li>
+        <li><span><b>Recall</b>, before the call: <code>LongTermMemoryStore.recall</code> returns the customer's <i>profile</i> facts (name, plan), which matter for almost every message, plus up to 5 memories most similar to the new message (similarity ≥ 0.5). Every search is filtered on <code>customerId</code>, so a conversation can never see another customer's memories. The facts are appended to the system prompt under "What you remember about this customer… (may be outdated; the customer's own words in this conversation win)".</span></li>
+        <li><span><b>Write</b>, after the call: <code>MemoryExtractor</code> sends the customer's message and the recalled facts to the model with structured output: <code>remember</code> (new or changed facts, each with a <code>kind</code> and an optional <code>replaces</code>) and <code>forget</code>.</span></li>
+        <li><span><code>LongTermMemoryStore.remember</code> masks card numbers, emails and phone numbers with demo 2's <code>PiiRedactor</code>. It replaces the fact the model named in <code>replaces</code> (exact match, else the closest above 0.8 similarity); without one, a stored fact at least 0.9 similar counts as an older wording and is replaced too. Anything else is added. Each fact is embedded on its text alone, like the semantic cache.</span></li>
+        <li><span>"Please forget that I work from home" comes back in <code>forget</code>, and the closest matching memory is deleted. The page lists every memory with a delete button, and <b>Forget everything</b> deletes all of the customer's memories.</span></li>
+        <li><span>The reply carries what was recalled and what changed (added, updated with the previous text, forgotten), so the page shows memory at work on every turn.</span></li>
+      </ol>
+
+      <h2>Design decisions and lessons</h2>
+      <ul class="notes">
+        <li>Letting the model name the fact a new one replaces is more reliable than similarity alone. "On the Pro plan" and "upgraded to Ultra" may not be similar enough to match, while "owns an iPhone" and "owns a laptop" may be too similar. Similarity is only the fallback for near-identical rewordings.</li>
+        <li>Extraction is one extra model call per turn, run synchronously so the demo can show its result. In production it usually runs in the background after the answer is sent.</li>
+        <li>Memory is long-lived and shown to the model in every later conversation, so it gets the same care as any personal data store: masked on write, scoped per customer, listable and deletable, and capped at 50 facts per customer.</li>
+        <li>Memories belong to an embedding model like the cache: after switching models, drop <code>long_term_memory</code> (or re-embed it).</li>
+      </ul>
+      <h2>In the code</h2>
+      <ul class="files"><li><code>memory/LongTermMemoryAdvisor.java</code></li><li><code>memory/LongTermMemoryStore.java</code></li><li><code>memory/MemoryExtractor.java</code></li><li><code>memory/MemoryAssistantService.java</code></li><li><code>memory/MemoryController.java</code></li><li><code>test/…/LongTermMemoryIT.java</code></li></ul>
     </section>
   </main>
 </div>

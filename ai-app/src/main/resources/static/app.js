@@ -134,16 +134,18 @@ window.addEventListener('hashchange', () => showPage(location.hash.slice(1)));
 const FEATURES = [
   { id: 'chat', num: 1, title: 'Chat & memory', usecase: 'Support assistant that remembers the customer across restarts.', tags: ['ChatClient', 'JDBC memory', 'SSE streaming'] },
   { id: 'guardrails', num: 2, title: 'Guardrails', usecase: 'Bank chat: PII masking, injection blocking, topic & output guards.', tags: ['Advisors', 'SafeGuardAdvisor', 'ProblemDetail'] },
-  { id: 'rag', num: 3, title: 'RAG with citations', usecase: 'Employee Q&A over the Acme handbook with sources.', tags: ['pgvector', 'Tika ETL', 'RetrievalAugmentationAdvisor'] },
+  { id: 'rag', num: 3, title: 'RAG with citations', usecase: 'Employee Q&A over the Acme handbook with sources; hybrid search and reranking.', tags: ['pgvector', 'Hybrid search', 'Reranking'] },
   { id: 'helpdesk', num: 4, title: 'Tools + approvals', usecase: 'IT helpdesk agent with human-in-the-loop for risky actions.', tags: ['@Tool', 'ToolCallingAdvisor', 'HITL'] },
   { id: 'agents', num: 5, title: 'Agent patterns', usecase: 'Chain, routing, parallel, orchestrator-workers, evaluator-optimizer.', tags: ['Workflows', 'Virtual threads', 'Structured output'] },
-  { id: 'extraction', num: 6, title: 'Structured extraction', usecase: 'Invoices and meeting notes into validated Java records.', tags: ['entity()', 'JSON schema', 'Bean Validation'] },
+  { id: 'extraction', num: 6, title: 'Structured extraction', usecase: 'Invoices (text or scanned image) and meeting notes into validated Java records.', tags: ['entity()', 'Vision input', 'Bean Validation'] },
   { id: 'mcp', num: 7, title: 'MCP server + client', usecase: 'Travel Desk tools shared with any AI client.', tags: ['@McpTool', 'Streamable HTTP', 'MCP client'] },
   { id: 'observability', num: 8, title: 'Observability', usecase: 'Tokens, latency, tools and guardrails in Grafana; full traces.', tags: ['Micrometer', 'OpenTelemetry', 'Grafana LGTM'] },
   { id: 'evaluation', num: 9, title: 'LLM evaluation', usecase: 'RAG quality gate with LLM-as-judge, in the UI and in CI.', tags: ['RelevancyEvaluator', 'FactCheckingEvaluator', 'JUnit'] },
   { id: 'sql', num: 10, title: 'Text-to-SQL', usecase: 'Plain-English questions over the helpdesk database, read-only and guarded.', tags: ['JSqlParser', 'Read-only tx', 'Schema comments'] },
   { id: 'cache', num: 11, title: 'Semantic cache', usecase: 'Reworded policy questions answered from pgvector, no model call.', tags: ['Advisor', 'pgvector', 'Similarity threshold'] },
   { id: 'a2a', num: 12, title: 'Multi-agent (A2A)', usecase: 'Helpdesk agent delegates a purchase to another team\'s agent.', tags: ['A2A protocol', 'Agent card', 'Tasks & artifacts'] },
+  { id: 'gateway', num: 13, title: 'Model gateway', usecase: 'Route to a fast or strong model, fall back on outages, enforce team token budgets.', tags: ['Routing', 'Fallback', 'Token budgets'] },
+  { id: 'memory', num: 14, title: 'Long-term memory', usecase: 'The assistant remembers the customer across conversations; the customer stays in control.', tags: ['pgvector', 'Advisor', 'Right to be forgotten'] },
 ];
 
 pages.home = {
@@ -300,8 +302,12 @@ async function sendGuarded() {
 
 pages.rag = {
   init() {
-    exampleButtons($('#ragExamples'), samples.rag || [], (s) => { $('#ragInput').value = s.text; $('#ragCategory').value = s.category || ''; askRag(); });
+    exampleButtons($('#ragExamples'), samples.rag || [], (s) => {
+      $('#ragInput').value = s.text; $('#ragCategory').value = s.category || '';
+      if (s.compare) compareRetrieval(); else askRag();
+    });
     $('#ragForm').addEventListener('submit', (e) => { e.preventDefault(); askRag(); });
+    $('#ragCompare').addEventListener('click', compareRetrieval);
     $('#uploadForm').addEventListener('submit', uploadDoc);
     $('#reloadSamples').addEventListener('click', (e) => busy(e.currentTarget, 'Ingesting', async () => {
       await api('/api/docs/samples?force=true', { method: 'POST' });
@@ -315,24 +321,56 @@ async function askRag() {
   const question = $('#ragInput').value.trim();
   if (!question) return;
   const category = $('#ragCategory').value || null;
-  loading($('#ragOut'), 'Retrieving and answering…');
+  const retrieval = $('#ragRetrieval').value;
+  const rerank = $('#ragRerank').checked;
+  loading($('#ragOut'), rerank ? 'Retrieving, reranking and answering…' : 'Retrieving and answering…');
   try {
     const started = performance.now();
-    const { data } = await busy($('#ragForm button'), 'Asking', () => api('/api/rag/ask', { method: 'POST', body: { question, category } }));
+    const { data } = await busy($('#ragForm button[type=submit]'), 'Asking', () => api('/api/rag/ask', { method: 'POST', body: { question, category, retrieval, rerank } }));
     const took = Math.round(performance.now() - started);
     const answer = md(data.answer).replace(/\[(\d+)\]/g, '<sup class="pill info">$1</sup>');
     const cites = [...data.citations].sort((a, b) => (b.cited - a.cited) || (a.number - b.number));
     $('#ragOut').innerHTML = `<div class="panel ok">
-      <div class="meta">Q: ${esc(question)} ${category ? pill('filter: category == ' + category) : ''} · ${ms(took)}</div>
+      <div class="meta">Q: ${esc(question)} ${category ? pill('filter: category == ' + category) : ''} ${pill(retrieval.toLowerCase())} ${rerank ? pill('reranked', 'ok') : ''} · ${ms(took)}</div>
       ${cacheNote(data.cache)}
       ${answer}
       <h3>Retrieved sources (${data.citations.length})</h3>
       ${cites.map((c) => `<details class="cite ${c.cited ? 'cited' : ''}">
         <summary>[${c.number}] <b>${esc(c.source)}</b> ${pill(c.category)} ${c.cited ? pill('cited', 'ok') : '<span class="meta">retrieved, not cited</span>'}
-          <span class="meta">similarity ${c.score != null ? c.score.toFixed(3) : '?'}</span></summary>
+          ${retrievalBadges(c)}</summary>
         <pre class="code">${esc(c.snippet)}</pre></details>`).join('') || '<p class="empty">No chunk passed the similarity threshold — the assistant refuses instead of guessing.</p>'}
     </div>`;
   } catch (e) { $('#ragOut').innerHTML = problemHtml(e); }
+}
+
+/** Which retriever found a chunk, at what rank, and its rerank score. */
+function retrievalBadges(c) {
+  const out = [];
+  if (c.vectorRank != null) out.push(pill(`vector #${c.vectorRank}${c.vectorScore != null ? ' · sim ' + c.vectorScore.toFixed(2) : ''}`));
+  if (c.keywordRank != null) out.push(pill(`keyword #${c.keywordRank}`));
+  if (c.rerankScore != null) out.push(pill(`rerank ${c.rerankScore}`, 'ok'));
+  if (!out.length && c.score != null) out.push(`<span class="meta">similarity ${c.score.toFixed(3)}</span>`);
+  return out.join(' ');
+}
+
+async function compareRetrieval() {
+  const question = $('#ragInput').value.trim();
+  if (!question) { $('#ragInput').focus(); return; }
+  const category = $('#ragCategory').value || null;
+  const rerank = $('#ragRerank').checked;
+  loading($('#ragCompareOut'), rerank ? 'Retrieving with every strategy, then reranking…' : 'Retrieving with every strategy…');
+  try {
+    const { data } = await busy($('#ragCompare'), 'Comparing', () => api('/api/rag/compare', { method: 'POST', body: { question, category, rerank } }));
+    const column = (title, note, list) => `<div class="panel"><b>${esc(title)}</b><div class="meta">${esc(note)}</div>
+      ${list && list.length ? `<ol>${list.map((c) => `<li><b>${esc(c.source)}</b> ${retrievalBadges(c)}<div class="meta">${esc(c.snippet.slice(0, 140))}…</div></li>`).join('')}</ol>`
+        : '<p class="empty">Nothing found.</p>'}</div>`;
+    $('#ragCompareOut').innerHTML = `<div class="compare">
+      ${column('Vector', 'embedding similarity ≥ threshold', data.vector)}
+      ${column('Keyword', 'Postgres full-text search', data.keyword)}
+      ${column('Hybrid', 'both, reciprocal rank fusion', data.hybrid)}
+      ${data.reranked ? column('Hybrid + rerank', 'top candidates re-scored against the question', data.reranked) : ''}
+    </div>`;
+  } catch (e) { $('#ragCompareOut').innerHTML = problemHtml(e); }
 }
 
 /** Demo 11: whether the semantic cache answered. */
@@ -577,6 +615,12 @@ pages.extraction = {
   init() {
     $('#extractType').addEventListener('change', extractionExamples);
     $('#extractRun').addEventListener('click', runExtraction);
+    $('#extractImage').addEventListener('change', () => { const f = $('#extractImage').files[0]; if (f) useInvoiceImage(f); });
+    $('#extractSampleImage').addEventListener('click', async () => {
+      const blob = await (await fetch('samples/invoice-scan.png')).blob();
+      useInvoiceImage(new File([blob], 'invoice-scan.png', { type: 'image/png' }));
+    });
+    $('#extractImageRun').addEventListener('click', runImageExtraction);
     extractionExamples();
   },
 };
@@ -589,6 +633,29 @@ function extractionExamples() {
   $('#extractOut').innerHTML = '';
 }
 
+let invoiceImage = null;
+
+function useInvoiceImage(file) {
+  invoiceImage = file;
+  const preview = $('#extractPreview');
+  if (preview.src) URL.revokeObjectURL(preview.src);
+  preview.src = URL.createObjectURL(file);
+  preview.hidden = false;
+  $('#extractImageRun').disabled = false;
+  $('#extractImageHint').textContent = `${file.name} · ${(file.size / 1024).toFixed(0)} KB`;
+}
+
+async function runImageExtraction() {
+  if (!invoiceImage) return;
+  const form = new FormData();
+  form.append('file', invoiceImage);
+  loading($('#extractOut'), 'Reading the image with the vision model and validating…');
+  try {
+    const { data } = await busy($('#extractImageRun'), 'Extracting', () => api('/api/extract/invoice-image', { method: 'POST', body: form }));
+    renderExtraction('invoice', data, 'Extracted from the image by the vision model.');
+  } catch (e) { $('#extractOut').innerHTML = problemHtml(e); }
+}
+
 async function runExtraction() {
   const text = $('#extractInput').value.trim();
   if (!text) return;
@@ -596,19 +663,23 @@ async function runExtraction() {
   loading($('#extractOut'), 'Extracting and validating…');
   try {
     const { data } = await busy($('#extractRun'), 'Extracting', () => api('/api/extract/' + type, { method: 'POST', body: { text } }));
-    const status = data.needsReview
-      ? `<div class="panel warn">${pill('NEEDS HUMAN REVIEW', 'warn')} The document fails business rules even after re-checking — routed to a person instead of being "fixed" by the model.
-          <ul>${data.issues.map((i) => `<li>${esc(i)}</li>`).join('')}</ul></div>`
-      : `<div class="panel ok">${pill('VALID', 'ok')} Schema-valid JSON and all Bean Validation rules passed.</div>`;
-    const attempts = table([
-      { label: 'Attempt', key: 'attempt' },
-      { label: 'Validation result', html: (r) => (r.violations.length ? r.violations.map((v) => pill(v, 'bad')).join(' ') : pill('valid', 'ok')) },
-      { label: 'Time', html: (r) => ms(r.millis) },
-    ], data.attempts);
-    const view = type === 'invoice' ? invoiceView(data.data) : meetingView(data.data);
-    $('#extractOut').innerHTML = `${status}<div class="panel">${view}</div><h3>Attempts</h3>${attempts}
-      <details class="how"><summary>Raw JSON</summary><pre class="code">${esc(pretty(data.data))}</pre></details>`;
+    renderExtraction(type, data);
   } catch (e) { $('#extractOut').innerHTML = problemHtml(e); }
+}
+
+function renderExtraction(type, data, note) {
+  const status = data.needsReview
+    ? `<div class="panel warn">${pill('NEEDS HUMAN REVIEW', 'warn')} The document fails business rules even after re-checking — routed to a person instead of being "fixed" by the model.
+        <ul>${data.issues.map((i) => `<li>${esc(i)}</li>`).join('')}</ul></div>`
+    : `<div class="panel ok">${pill('VALID', 'ok')} Schema-valid JSON and all Bean Validation rules passed.</div>`;
+  const attempts = table([
+    { label: 'Attempt', key: 'attempt' },
+    { label: 'Validation result', html: (r) => (r.violations.length ? r.violations.map((v) => pill(v, 'bad')).join(' ') : pill('valid', 'ok')) },
+    { label: 'Time', html: (r) => ms(r.millis) },
+  ], data.attempts);
+  const view = type === 'invoice' ? invoiceView(data.data) : meetingView(data.data);
+  $('#extractOut').innerHTML = `${note ? `<p class="meta">${esc(note)}</p>` : ''}${status}<div class="panel">${view}</div><h3>Attempts</h3>${attempts}
+    <details class="how"><summary>Raw JSON</summary><pre class="code">${esc(pretty(data.data))}</pre></details>`;
 }
 
 function invoiceView(inv) {
@@ -1031,6 +1102,180 @@ async function helpdeskToProcurement(button, message) {
     out.innerHTML = agentResultHtml(data, message);
     bindDecisionButtons(out, out, showLatest);
   } catch (e) { out.innerHTML = problemHtml(e); }
+}
+
+/* ===================================================================== 13 model gateway */
+
+pages.gateway = {
+  init() {
+    exampleButtons($('#gwExamples'), samples.gateway || [], (s) => {
+      $('#gwInput').value = s.text;
+      if (s.team) $('#gwTeam').value = s.team;
+      $('#gwTier').value = s.tier || '';
+      askGateway();
+    });
+    $('#gwForm').addEventListener('submit', (e) => { e.preventDefault(); askGateway(); });
+    $('#gwRefresh').addEventListener('click', refreshGateway);
+    $('#gwReset').addEventListener('click', async () => { await api('/api/gateway/usage', { method: 'DELETE' }); refreshGateway(); });
+    $('#gwTiers').addEventListener('click', async (e) => {
+      const b = e.target.closest('button[data-tier]');
+      if (!b) return;
+      await api(`/api/gateway/tiers/${b.dataset.tier}/outage?down=${b.dataset.down}`, { method: 'POST' });
+      refreshGateway();
+    });
+  },
+  show() { refreshGateway(); },
+};
+
+const usd = (n) => { const v = Number(n || 0); return '$' + (v > 0 && v < 0.01 ? v.toFixed(6) : v.toFixed(4)); };
+
+async function refreshGateway() {
+  try {
+    const [{ data: st }, { data: recent }] = await Promise.all([api('/api/gateway/status'), api('/api/gateway/usage')]);
+    const team = $('#gwTeam');
+    if (!team.options.length) {
+      team.innerHTML = st.teams.map((t) => `<option>${esc(t.team)}</option>`).join('');
+      team.value = st.teams.some((t) => t.team === 'support') ? 'support' : st.teams[0]?.team;
+    }
+    $('#gwTiers').innerHTML = `<div class="cols">${st.tiers.map((t) => {
+      const state = t.simulatedOutage ? pill('simulated outage', 'bad')
+        : t.circuitOpenUntil ? pill('circuit open until ' + t.circuitOpenUntil.slice(11, 19), 'warn') : pill('up', 'ok');
+      return `<div class="panel"><b>${esc(t.tier)}</b> tier ${state}
+        <div class="meta">model <code>${esc(t.model)}</code> · max ${esc(t.maxOutputTokens)} output tokens ·
+          $${t.inputPricePerMillion} / $${t.outputPricePerMillion} per M tokens in / out</div>
+        <button class="ghost ${t.simulatedOutage ? '' : 'danger'}" data-tier="${esc(t.tier)}" data-down="${!t.simulatedOutage}">
+          ${t.simulatedOutage ? 'End outage' : 'Simulate outage'}</button></div>`;
+    }).join('')}</div><p class="hint">Router: <b>${esc(st.router)}</b> · budgets reset at ${esc(st.budgetsResetAt.replace('T', ' ').slice(0, 16))} UTC</p>`;
+    $('#gwBudgets').innerHTML = `<div class="bargrid">${st.teams.map((t) => {
+      const share = t.dailyTokens ? t.usedToday / t.dailyTokens : 0;
+      const color = share >= 1 ? 'var(--bad)' : share >= 0.8 ? 'var(--warn)' : 'var(--ok)';
+      return `<span><b>${esc(t.team)}</b></span><div class="bar" style="width:${Math.min(100, share * 100)}%;background:${color}"></div>
+        <span class="meta">${(share * 100).toFixed(0)}%</span>
+        <span></span><span class="meta">${t.usedToday.toLocaleString()} of ${t.dailyTokens.toLocaleString()} tokens · ${t.requests} calls
+          (${t.fastRequests} fast) · ${usd(t.costUsd)}</span><span></span>`;
+    }).join('')}</div>`;
+    $('#gwRecent').innerHTML = table([
+      { label: 'Team', key: 'team' },
+      { label: 'Tier', html: (r) => pill(r.tier, r.tier === 'FAST' ? 'ok' : 'info') },
+      { label: 'Model', html: (r) => `<code>${esc(r.model)}</code>` },
+      { label: 'Tokens in / out', html: (r) => `${r.inputTokens} / ${r.outputTokens}` },
+      { label: 'Cost', html: (r) => usd(r.costUsd) },
+      { label: 'Latency', html: (r) => ms(r.latencyMs) },
+    ], recent, 'No calls yet today.');
+  } catch (e) { $('#gwTiers').innerHTML = problemHtml(e); }
+}
+
+async function askGateway() {
+  const prompt = $('#gwInput').value.trim();
+  if (!prompt) return;
+  const team = $('#gwTeam').value;
+  const tier = $('#gwTier').value || null;
+  loading($('#gwOut'), 'Routing and calling the model…');
+  try {
+    const { data } = await busy($('#gwForm button'), 'Sending', () => api('/api/gateway/ask', { method: 'POST', body: { team, prompt, tier } }));
+    const b = data.booking || {};
+    const attempts = table([
+      { label: '#', html: (r) => String(data.attempts.indexOf(r) + 1) },
+      { label: 'Tier', html: (r) => `<b>${esc(r.tier)}</b>` },
+      { label: 'Model', html: (r) => `<code>${esc(r.model)}</code>` },
+      { label: 'Outcome', html: (r) => pill(r.outcome, r.outcome === 'answered' ? 'ok' : r.outcome === 'skipped' ? 'warn' : 'bad') },
+      { label: 'Detail', cls: 'wrap', html: (r) => esc(r.error || '') },
+      { label: 'Time', html: (r) => ms(r.millis) },
+    ], data.attempts);
+    $('#gwOut').innerHTML = `<div class="panel ${data.fellBack ? 'warn' : 'ok'}">
+      <div>${pill('routed to ' + data.route.tier, data.route.tier === 'FAST' ? 'ok' : 'info')}
+        <span class="meta">${esc(data.route.strategy)}: ${esc(data.route.reason)}</span></div>
+      ${data.fellBack ? `<div>${pill('fell back to ' + data.answeredBy, 'warn')} <span class="meta">the ${esc(data.route.tier)} tier failed; answered by ${esc(data.model)}</span></div>` : ''}
+      <div class="meta">team <b>${esc(b.team)}</b> · ${b.inputTokens} in + ${b.outputTokens} out tokens${b.reported ? '' : ' (estimated)'} ·
+        answer capped at ${b.maxTokens} · ${usd(b.costUsd)} · budget ${Number(b.usedBefore + b.inputTokens + b.outputTokens).toLocaleString()} / ${Number(b.budget).toLocaleString()}</div>
+      ${md(data.answer)}
+      <h3>Attempts</h3>${attempts}</div>`;
+  } catch (e) {
+    const p = e.problem || {};
+    $('#gwOut').innerHTML = e.status === 429
+      ? `<div class="panel warn">${pill('429 · over budget', 'warn')} ${esc(p.detail)}<div class="meta">No model was called. Budget resets at ${esc(String(p.resetsAt).replace('T', ' ').slice(0, 16))} UTC.</div></div>`
+      : problemHtml(e) + (p.attempts ? table([
+        { label: 'Tier', key: 'tier' }, { label: 'Outcome', html: (r) => pill(r.outcome, 'bad') }, { label: 'Detail', key: 'error', cls: 'wrap' },
+      ], p.attempts) : '');
+  }
+  refreshGateway();
+}
+
+/* ===================================================================== 14 long-term memory */
+
+const memCustomer = () => $('#memCustomer').value.trim() || 'priya';
+const newMemConv = () => memCustomer() + '-' + Math.random().toString(36).slice(2, 8);
+
+pages.memory = {
+  init() {
+    $('#memConv').value = newMemConv();
+    exampleButtons($('#memExamples'), samples.memory || [], (s) => {
+      if (s.newConversation) startMemConversation();
+      $('#memInput').value = s.text;
+      sendMemory();
+    });
+    $('#memForm').addEventListener('submit', (e) => { e.preventDefault(); sendMemory(); });
+    $('#memNew').addEventListener('click', startMemConversation);
+    $('#memCustomer').addEventListener('change', () => { startMemConversation(); loadMemories(); });
+    $('#memForgetAll').addEventListener('click', async () => {
+      if (!confirm(`Delete everything Ava remembers about "${memCustomer()}"?`)) return;
+      const { data } = await api(`/api/memory/${encodeURIComponent(memCustomer())}`, { method: 'DELETE' });
+      memBubble('system', `Deleted ${data.deleted} memories.`);
+      loadMemories();
+    });
+    $('#memList').addEventListener('click', async (e) => {
+      const b = e.target.closest('button[data-id]');
+      if (!b) return;
+      await api(`/api/memory/${encodeURIComponent(memCustomer())}/${b.dataset.id}`, { method: 'DELETE' });
+      loadMemories();
+    });
+  },
+  show() { loadMemories(); },
+};
+
+function memBubble(role, html) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + role;
+  div.innerHTML = html;
+  $('#memLog').appendChild(div);
+  $('#memLog').scrollTop = $('#memLog').scrollHeight;
+  return div;
+}
+
+function startMemConversation() {
+  $('#memConv').value = newMemConv();
+  $('#memLog').innerHTML = '';
+  memBubble('system', `New conversation <b>${esc($('#memConv').value)}</b>: no chat history, only long-term memory.`);
+}
+
+async function sendMemory() {
+  const message = $('#memInput').value.trim();
+  if (!message) return;
+  $('#memInput').value = '';
+  memBubble('user', esc(message));
+  const pending = memBubble('assistant', '<span class="spinner"></span>');
+  try {
+    const { data } = await api('/api/memory/chat', { method: 'POST', body: { customerId: memCustomer(), conversationId: $('#memConv').value, message } });
+    const recalled = data.recalled.length
+      ? `<div class="memchange">${pill('recalled ' + data.recalled.length, 'info')} ${data.recalled.map((m) => esc(m.text)).join(' · ')}</div>` : '';
+    const kinds = { added: 'ok', updated: 'warn', forgotten: 'bad', unchanged: 'info' };
+    const changes = data.changes.map((c) => `<div class="memchange">${pill(c.action, kinds[c.action] || 'info')} ${esc(c.text || c.previous)}
+      ${c.action === 'updated' ? `<span class="meta">(was: ${esc(c.previous)})</span>` : ''}</div>`).join('');
+    pending.innerHTML = md(data.reply) + recalled + changes;
+  } catch (e) { pending.innerHTML = problemHtml(e); }
+  loadMemories();
+}
+
+async function loadMemories() {
+  try {
+    const { data } = await api(`/api/memory/${encodeURIComponent(memCustomer())}`);
+    $('#memList').innerHTML = table([
+      { label: 'Memory', key: 'text', cls: 'wrap' },
+      { label: 'Kind', html: (r) => pill(r.kind) },
+      { label: 'Learned', html: (r) => `<span class="meta">${esc(String(r.createdAt).replace('T', ' ').slice(0, 16))}</span>` },
+      { label: '', html: (r) => `<button class="ghost danger" data-id="${esc(r.id)}" title="Delete this memory">✕</button>` },
+    ], data, 'Nothing remembered yet.');
+  } catch (e) { $('#memList').innerHTML = problemHtml(e); }
 }
 
 /* ===================================================================== boot */

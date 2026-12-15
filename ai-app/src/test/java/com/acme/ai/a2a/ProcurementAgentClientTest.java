@@ -76,7 +76,7 @@ class ProcurementAgentClientTest {
 	private static AcmeProperties withUrl(String url) {
 		AcmeProperties p = TestFixtures.properties();
 		return new AcmeProperties(p.llm(), p.rag(), p.guardrails(), p.extraction(), p.agents(), p.evaluation(), p.sql(),
-				p.cache(), new AcmeProperties.A2a(url));
+				p.cache(), new AcmeProperties.A2a(url), p.gateway(), p.memory());
 	}
 
 	private static void respond(HttpExchange exchange, String body) throws IOException {

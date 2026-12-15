@@ -105,6 +105,24 @@ Content-Disposition: form-data; name="file"; filename="leave-policy.md"
 < ../ai-app/src/main/resources/demo/handbook/leave-policy.md
 --boundary--
 
+### 3h. Hybrid vs vector: an exact term that embeddings miss
+POST {{host}}/api/rag/ask
+Content-Type: application/json
+
+{ "question": "Who answers on ext. 4357?", "retrieval": "VECTOR" }
+
+### 3i. The same question with hybrid retrieval (vector + keyword, fused) and reranking
+POST {{host}}/api/rag/ask
+Content-Type: application/json
+
+{ "question": "Who answers on ext. 4357?", "retrieval": "HYBRID", "rerank": true }
+
+### 3j. Compare vector, keyword, hybrid and reranked retrieval side by side (no answer generated)
+POST {{host}}/api/rag/compare
+Content-Type: application/json
+
+{ "question": "How much vacation can I roll into January?", "rerank": true }
+
 ############################################################################ 4 · Tools + human-in-the-loop
 
 ### 4a. Safe tools run automatically (lookup -> assets -> create ticket)
@@ -181,6 +199,17 @@ POST {{host}}/api/extract/meeting-notes
 Content-Type: application/json
 
 { "text": "Weekly sync - Monday 2026-10-19\nTom: I'll finish the payment API and have it in staging by Friday. It's urgent.\nMei: I'll redesign the upgrade button - give me until next Wednesday.\nSara: Decision: launch date stays November 16. I'll update the FAQ by the end of the month, low priority." }
+
+### 6c. Invoice from a scanned image (needs a vision model, see VISION_MODEL)
+POST {{host}}/api/extract/invoice-image
+Content-Type: multipart/form-data; boundary=boundary
+
+--boundary
+Content-Disposition: form-data; name="file"; filename="invoice-scan.png"
+Content-Type: image/png
+
+< ../ai-app/src/main/resources/static/samples/invoice-scan.png
+--boundary--
 
 ############################################################################ 7 · MCP
 
@@ -323,3 +352,73 @@ Content-Type: application/json
 
 ### 12h. Recent A2A calls made by ai-app (including the helpdesk agent's)
 GET {{host}}/api/a2a/exchanges
+
+############################################################################ 13 · Model gateway
+
+### 13a. Short question -> routed to the FAST tier (see route, attempts, booking)
+POST {{host}}/api/gateway/ask
+Content-Type: application/json
+
+{ "team": "support", "prompt": "What are the support hours on Saturdays?" }
+
+### 13b. Analysis -> routed to the STRONG tier
+POST {{host}}/api/gateway/ask
+Content-Type: application/json
+
+{ "team": "support", "prompt": "Compare our Pro and Ultra plans for a family of five that streams 4K and works from home, and recommend one with reasons." }
+
+### 13c. Only the routing decision (no model call)
+POST {{host}}/api/gateway/route
+Content-Type: application/json
+
+{ "team": "engineering", "prompt": "Why does List.of(\"a\").add(\"b\") throw?" }
+
+### 13d. Simulate an outage of the FAST tier, then repeat 13a: FAST fails, STRONG answers, circuit opens
+POST {{host}}/api/gateway/tiers/FAST/outage?down=true
+
+### 13e. End the simulated outage
+POST {{host}}/api/gateway/tiers/FAST/outage?down=false
+
+### 13f. Tiers, circuits, budgets and today's usage per team
+GET {{host}}/api/gateway/status
+
+### 13g. Marketing has a 3,000-token daily budget: repeat until HTTP 429 with Retry-After
+POST {{host}}/api/gateway/ask
+Content-Type: application/json
+
+{ "team": "marketing", "prompt": "Write five short taglines for the Acme Connect Ultra fibre launch." }
+
+### 13h. Recent calls in the usage ledger
+GET {{host}}/api/gateway/usage
+
+### 13i. Reset today's usage
+DELETE {{host}}/api/gateway/usage
+
+############################################################################ 14 · Long-term memory
+
+### 14a. First conversation: Ava learns facts about the customer (see "changes")
+POST {{host}}/api/memory/chat
+Content-Type: application/json
+
+{ "customerId": "priya-demo", "conversationId": "conv-1", "message": "Hi, I'm Priya. I'm on the Pro plan, I work from home, and my Wi-Fi drops every evening around 8 pm." }
+
+### 14b. A new conversation: facts are recalled (see "recalled")
+POST {{host}}/api/memory/chat
+Content-Type: application/json
+
+{ "customerId": "priya-demo", "conversationId": "conv-2", "message": "Hi again! Any update on my problem?" }
+
+### 14c. A fact changes: Pro plan is replaced, not duplicated
+POST {{host}}/api/memory/chat
+Content-Type: application/json
+
+{ "customerId": "priya-demo", "conversationId": "conv-3", "message": "Good news: I upgraded to the Ultra plan yesterday." }
+
+### 14d. Everything remembered about the customer
+GET {{host}}/api/memory/priya-demo
+
+### 14e. Delete one memory (copy an id from 14d)
+DELETE {{host}}/api/memory/priya-demo/<memory-id>
+
+### 14f. Right to erasure: forget everything
+DELETE {{host}}/api/memory/priya-demo

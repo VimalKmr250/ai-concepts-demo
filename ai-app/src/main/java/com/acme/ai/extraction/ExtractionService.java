@@ -4,11 +4,17 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
 
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.ChatClient.PromptUserSpec;
+import org.springframework.ai.chat.prompt.ChatOptions;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.util.MimeType;
+import org.springframework.util.StringUtils;
 import org.springframework.stereotype.Service;
 
 import com.acme.ai.config.AcmeProperties;
@@ -26,6 +32,9 @@ import com.acme.ai.config.AiClients;
  * fed back to the model for another attempt; if the document itself is inconsistent the result
  * is flagged {@code needsReview} for a human instead of being "fixed" by the model.</li>
  * </ol>
+ * Invoices also arrive as scans and phone photos. {@link #extractInvoiceImage} sends the image
+ * itself to a vision-language model (multimodal input), with the same schema, validation and
+ * retries: no separate OCR step, and the model can use the layout (columns, totals box).
  */
 @Service
 public class ExtractionService {
@@ -49,23 +58,42 @@ public class ExtractionService {
 
 	private final Validator validator;
 
+	private final ChatClient visionClient;
+
 	private final int maxRetries;
 
 	public ExtractionService(AiClients aiClients, Validator validator, AcmeProperties properties) {
 		this.chatClient = aiClients.forFeature("extraction").build();
+		String visionModel = properties.llm().visionModel();
+		var vision = aiClients.forFeature("extraction-vision");
+		if (StringUtils.hasText(visionModel)) {
+			// a separate model for images; text extraction keeps the (usually smaller, faster) chat model
+			vision.defaultOptions(ChatOptions.builder().model(visionModel));
+		}
+		this.visionClient = vision.build();
 		this.validator = validator;
 		this.maxRetries = properties.extraction().maxRetries();
 	}
 
 	public ExtractionResult<Invoice> extractInvoice(String text) {
-		return extract(text, INVOICE_SYSTEM, Invoice.class);
+		return extract(this.chatClient, text, null, INVOICE_SYSTEM, Invoice.class);
 	}
 
 	public ExtractionResult<MeetingNotes> extractMeetingNotes(String text) {
-		return extract(text, MEETING_SYSTEM, MeetingNotes.class);
+		return extract(this.chatClient, text, null, MEETING_SYSTEM, MeetingNotes.class);
 	}
 
-	private <T> ExtractionResult<T> extract(String text, String system, Class<T> type) {
+	/**
+	 * @param image a scan or photo of an invoice (PNG, JPEG or WebP)
+	 */
+	public ExtractionResult<Invoice> extractInvoiceImage(byte[] image, MimeType mimeType) {
+		ByteArrayResource resource = new ByteArrayResource(image);
+		return extract(this.visionClient, "Extract the invoice in the attached image.",
+				u -> u.media(mimeType, resource), INVOICE_SYSTEM, Invoice.class);
+	}
+
+	private <T> ExtractionResult<T> extract(ChatClient client, String text, Consumer<PromptUserSpec> media,
+			String system, Class<T> type) {
 		List<Attempt> attempts = new ArrayList<>();
 		T result = null;
 		List<String> issues = List.of();
@@ -78,9 +106,14 @@ public class ExtractionService {
 					If the document itself contains these inconsistencies, keep the values exactly as written."""
 				.formatted(text, issues);
 			long start = System.nanoTime();
-			result = this.chatClient.prompt()
+			result = client.prompt()
 				.system(system)
-				.user(user)
+				.user(u -> {
+					u.text(user);
+					if (media != null) {
+						media.accept(u);
+					}
+				})
 				.call()
 				.entity(type, spec -> spec.useProviderStructuredOutput());
 			List<String> previous = issues;
