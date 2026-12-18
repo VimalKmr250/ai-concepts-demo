@@ -349,7 +349,7 @@ function retrievalBadges(c) {
   if (c.vectorRank != null) out.push(pill(`vector #${c.vectorRank}${c.vectorScore != null ? ' · sim ' + c.vectorScore.toFixed(2) : ''}`));
   if (c.keywordRank != null) out.push(pill(`keyword #${c.keywordRank}`));
   if (c.rerankScore != null) out.push(pill(`rerank ${c.rerankScore}`, 'ok'));
-  if (!out.length && c.score != null) out.push(`<span class="meta">similarity ${c.score.toFixed(3)}</span>`);
+  if (!out.length && c.score != null) out.push(`<span class="meta">score ${c.score.toFixed(3)}</span>`);
   return out.join(' ');
 }
 

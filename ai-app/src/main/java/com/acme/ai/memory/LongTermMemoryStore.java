@@ -92,6 +92,13 @@ public class LongTermMemoryStore {
 		Optional<Memory> closest = search(customerId, clean, 1, SearchRequest.SIMILARITY_THRESHOLD_ACCEPT_ALL).stream()
 			.findFirst();
 		if (closest.isPresent() && closest.get().similarity() >= 0.98) {
+			// already known, but the fact it replaces may still be stored (e.g. learned again later)
+			Optional<Memory> stale = named(customerId, replaces)
+				.filter(m -> !m.id().equals(closest.get().id()));
+			if (stale.isPresent()) {
+				this.store.delete(List.of(stale.get().id()));
+				return new Change("updated", clean, stale.get().text(), stale.get().similarity());
+			}
 			return new Change("unchanged", clean, closest.get().text(), closest.get().similarity());
 		}
 		Memory replaced = named(customerId, replaces)

@@ -91,6 +91,20 @@ class LongTermMemoryIT {
 	}
 
 	@Test
+	void aReplacedFactIsRemovedEvenWhenTheNewOneIsAlreadyKnown() {
+		this.store.remember(CUSTOMER, "Customer is on the Ultra plan", "profile", "conv-1");
+		this.store.remember(CUSTOMER, "Customer is on the Pro plan", "profile", "conv-2");
+
+		var change = this.store.remember(CUSTOMER, "Customer is on the Ultra plan", "profile", "conv-3",
+				"Customer is on the Pro plan");
+
+		assertThat(change.action()).isEqualTo("updated");
+		assertThat(change.previous()).isEqualTo("Customer is on the Pro plan");
+		assertThat(this.store.list(CUSTOMER)).extracting(LongTermMemoryStore.Memory::text)
+			.containsExactly("Customer is on the Ultra plan");
+	}
+
+	@Test
 	void aNearIdenticalRewordingReplacesTheOldOne() {
 		this.store.remember(CUSTOMER, "Customer is on the Pro home broadband plan since 2024", "profile", "conv-1");
 

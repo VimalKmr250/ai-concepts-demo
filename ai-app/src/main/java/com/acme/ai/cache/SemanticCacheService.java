@@ -27,6 +27,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
 import com.acme.ai.config.AcmeProperties;
+import com.acme.ai.rag.Reranker;
+import com.acme.ai.rag.RetrievalService;
 
 /**
  * Demo 11 - semantic cache. Stores answered questions as vectors in their own pgvector table
@@ -201,6 +203,10 @@ public class SemanticCacheService {
 
 	}
 
+	/** Retrieval details kept with a cached source, so a cached answer shows them too. */
+	private static final List<String> RETRIEVAL_KEYS = List.of(RetrievalService.VECTOR_RANK,
+			RetrievalService.KEYWORD_RANK, RetrievalService.VECTOR_SCORE, Reranker.RERANK_SCORE);
+
 	static List<Map<String, Object>> toCitations(List<Document> documents) {
 		List<Map<String, Object>> result = new ArrayList<>();
 		for (Document d : documents) {
@@ -209,6 +215,11 @@ public class SemanticCacheService {
 			c.put("source", d.getMetadata().get("source"));
 			c.put("category", d.getMetadata().get("category"));
 			c.put("score", d.getScore());
+			for (String key : RETRIEVAL_KEYS) {
+				if (d.getMetadata().get(key) != null) {
+					c.put(key, d.getMetadata().get(key));
+				}
+			}
 			result.add(c);
 		}
 		return result;
@@ -219,6 +230,11 @@ public class SemanticCacheService {
 			Map<String, Object> md = new HashMap<>();
 			md.put("source", c.get("source"));
 			md.put("category", c.get("category"));
+			for (String key : RETRIEVAL_KEYS) {
+				if (c.get(key) != null) {
+					md.put(key, c.get(key));
+				}
+			}
 			Object score = c.get("score");
 			return Document.builder()
 				.text(String.valueOf(c.get("text")))
