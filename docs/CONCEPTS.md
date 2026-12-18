@@ -18,12 +18,14 @@ This guide covers every topic in the Acme AI Showcase: the concept, why enterpri
 10. [Text-to-SQL](#10-text-to-sql)
 11. [Semantic caching](#11-semantic-caching)
 12. [Multi-agent with A2A](#12-multi-agent-systems-with-a2a)
+13. [Model gateway](#13-model-gateway-routing-fallback-and-budgets)
+14. [Long-term memory](#14-long-term-memory)
 
 ---
 
 ## 0. The common chassis: ChatClient and advisors
 
-*Shared by all twelve demos.*
+*Shared by all fourteen demos.*
 
 ### The idea
 
@@ -192,9 +194,37 @@ Both paths must use the same embedding model; otherwise the question's vector an
 ### Behind the scenes: ask
 
 1. `RetrievalAugmentationAdvisor` takes the user's question. An optional `RewriteQueryTransformer` can rephrase vague questions first; it's off by default because it costs an extra LLM call.
-2. `VectorStoreDocumentRetriever` embeds the question and searches for the top 4 chunks with similarity ≥ 0.55. If the UI sets a category, the request carries the filter `category == 'IT'`, which Spring AI translates from its portable filter language into a JSONB predicate in SQL. The category comes from an enum, so user text never reaches the filter.
+2. `RetrievalService` finds the top 4 chunks: vector search (similarity ≥ 0.55), keyword search, or both fused (the default, see *Hybrid search and reranking* below). If the UI sets a category, vector search gets the filter `category == 'IT'`, which Spring AI translates from its portable filter language into a JSONB predicate in SQL, and keyword search gets the same condition in its own SQL. The category comes from an enum, so user text never reaches a filter.
 3. `ContextualQueryAugmenter` formats the chunks as numbered sources (`[1] (it-security-policy.md) …`) into a template with rules: cite like [1], use only these sources, and reply with an exact "not found" sentence otherwise. If *no* chunk passed the threshold, a different template makes the model say "I couldn't find that in the Acme handbook documents."
-4. The retrieved chunks travel back in the response context (`DOCUMENT_CONTEXT`). The service turns them into citations with their similarity scores and marks a source **cited** when the answer contains its [n].
+4. The retrieved chunks travel back in the response context (`DOCUMENT_CONTEXT`). The service turns them into citations with the rank each retriever gave them (and the rerank score, if any) and marks a source **cited** when the answer contains its [n].
+
+### Hybrid search and reranking
+
+Embeddings capture meaning but blur exact tokens. "Who answers on ext. 4357?" has almost no *meaning* for an embedding model to match, while the handbook contains the literal string. Classic keyword search has the opposite weakness: it can't tell that "vacation" and "annual leave" are the same thing. **Hybrid search** runs both and merges the results, and a **reranker** then re-reads the best candidates against the question. Most production RAG systems now use both stages.
+
+```mermaid
+flowchart TB
+  Q["Question"] --> V["Vector search<br/>pgvector · cosine ≥ 0.55<br/>top 12"]
+  Q --> K["Keyword search<br/>Postgres full-text · GIN index<br/>top 12"]
+  V --> F["Reciprocal rank fusion<br/>score = Σ 1 / (60 + rank)"]
+  K --> F
+  F -- "rerank off" --> T["Top 4 → prompt"]
+  F -- "rerank on" --> R["Reranker<br/>LLM judge or cross-encoder<br/>scores each chunk vs the question"]
+  R --> T
+```
+
+1. **Keyword search** uses Postgres's own full-text search over Spring AI's `vector_store` table, so no second search engine is needed. `RetrievalService` creates a GIN expression index on `to_tsvector('english', content)` at startup (the table is Spring AI's, so this can't be a Flyway migration). The question is turned into stemmed lexemes with stop words removed and OR-ed into a `tsquery`; results are ranked with `ts_rank_cd`.
+2. A chunk sharing one common word with a long question isn't a real match, so a keyword hit must contain at least 30% of the question's terms (`acme.rag.keyword-min-coverage`).
+3. **Reciprocal rank fusion** merges the two lists by rank, not by score: a chunk scores `1 / (60 + rank)` in each list it appears in. Cosine similarity and `ts_rank` are on unrelated scales, and RRF needs no normalization. A chunk found by both retrievers rises to the top.
+4. **Reranking** (off by default, a checkbox in the UI) retrieves 12 fused candidates and lets a `Reranker` choose the best 4. It plugs into Spring AI's RAG pipeline as a `DocumentPostProcessor`, which runs after retrieval and before the prompt is built. Two implementations:
+   - `LlmReranker` asks the chat model to score every candidate 0–10 in one call with structured output, and drops chunks below 3. That is how an off-topic question ends with no context and a clean "not found".
+   - `ApiReranker` calls a **cross-encoder** through the Cohere-compatible `POST /rerank` API (`{model, query, documents, top_n}`), served by Cohere, Jina, Voyage, vLLM, llama.cpp and others. A cross-encoder such as `bge-reranker-v2-m3` reads question and chunk together. It is much more precise than comparing two separately computed embeddings, and much cheaper than an LLM call. Set `acme.rag.rerank.type=api` and `RERANK_API_URL`.
+5. **Compare retrieval strategies** on the RAG page runs vector, keyword, hybrid and (optionally) reranked retrieval for one question and shows the lists side by side, with each chunk's rank in each retriever. No answer is generated.
+
+**Lessons:**
+- Hybrid helps most with exact identifiers (extensions, product names, error codes, policy numbers) and with short queries. On long natural-language questions, vector search alone is usually close.
+- The semantic cache scope includes the retrieval mode and reranking, so an answer found one way is never served for another.
+- An LLM reranker costs one model call per question. Measure with demo 9 before switching it on by default.
 
 ### Design decisions and lessons
 
@@ -203,7 +233,7 @@ Both paths must use the same embedding model; otherwise the question's vector an
 - Small models sometimes answer correctly but cite the wrong [n]. Demo 9 measures this.
 - nomic-embed-text retrieves better with task prefixes (`search_query:` / `search_document:`). They're left out to keep the code provider-neutral.
 
-**In the code:** `rag/IngestionService.java`, `rag/PolicyQaService.java`, `rag/HandbookLoader.java`, `demo/handbook/*`
+**In the code:** `rag/IngestionService.java`, `rag/PolicyQaService.java`, `rag/RetrievalService.java`, `rag/LlmReranker.java`, `rag/ApiReranker.java`, `rag/HandbookLoader.java`, `demo/handbook/*`, `test/…/HybridRetrievalIT.java`, `test/…/RerankerTest.java`
 
 ---
 
@@ -374,7 +404,18 @@ Shape is guaranteed by the decoder; meaning is checked in Java. When a retry ret
 - Instructions that matter belong in the system prompt, because in native mode the model doesn't see the schema's descriptions. That's how German formats (`1.504,80`, `02.10.2026`) get normalized correctly.
 - Relative dates ("next Wednesday") are hard for a 4B model even with explicit rules. A production version would resolve them in code from the meeting date.
 
-**In the code:** `extraction/ExtractionService.java`, `extraction/Invoice.java`, `extraction/TotalsMatch.java`, `extraction/MeetingNotes.java`
+### Image input: scanned and photographed invoices
+
+Many invoices arrive as scans or phone photos. The old pipeline was OCR, then text extraction, and OCR loses the layout: which number belongs to which column, which one sits in the totals box. A **vision-language model** reads the image itself, so `extractInvoiceImage` sends the picture with the same schema, validation and retry loop as the text path.
+
+1. `POST /api/extract/invoice-image` accepts a PNG, JPEG or WebP upload.
+2. The image is attached to the user message: `.user(u -> u.text("Extract the invoice…").media(mimeType, resource))`. Spring AI sends it as an `image_url` content part with a base64 data URL, which LM Studio and hosted OpenAI-compatible APIs accept.
+3. Images go to a separate ChatClient whose default options name the vision model (`acme.llm.vision-model`, default `qwen/qwen3-vl-4b` in LM Studio). Text extraction keeps the smaller chat model. With the `openai` profile both default to the same model, because current hosted models accept images.
+4. A retry after a validation failure sends the image again, together with the rule that failed.
+
+Load a vision model in LM Studio with `lms get qwen/qwen3-vl-4b` (check the exact id with `lms ls`), or set `VISION_MODEL` to one you have. The UI has a sample scan (`static/samples/invoice-scan.png`).
+
+**In the code:** `extraction/ExtractionService.java`, `extraction/ExtractionController.java`, `extraction/Invoice.java`, `extraction/TotalsMatch.java`, `extraction/MeetingNotes.java`, `test/…/VisionExtractionTest.java`
 
 ---
 
@@ -692,3 +733,93 @@ Getting a 4B local model to run this flow reliably taught the central lesson of 
 - Production A2A also needs authentication (the agent card declares security schemes such as OAuth 2 or API keys), durable task storage instead of memory, and streaming or push notifications for long-running tasks.
 
 **In the code:** `procurement-agent/…/ProcurementAgentExecutor.java`, `procurement-agent/…/ProcurementTools.java`, `procurement-agent/…/AgentConfig.java`, `ai-app/…/a2a/ProcurementAgentClient.java`, `ai-app/…/helpdesk/HelpdeskTools.java`, `procurement-agent/test/…/A2AProtocolTest.java`
+
+---
+
+## 13. Model gateway: routing, fallback and budgets
+
+*Use case: Acme's internal AI gateway. Every team's requests go through one place that picks the model, survives outages and keeps each team inside its daily token budget.*
+
+### The idea
+
+Once several teams use AI, three questions come up that no single feature can answer:
+- **Which model?** Sending everything to the biggest model is simple and expensive. Most traffic (lookups, short answers, rewording) is answered just as well by a small model at a fraction of the cost and latency.
+- **What if it's down?** Model servers time out, get rate-limited, or have the model unloaded. A single dependency means a single point of failure.
+- **Who pays?** Without per-team accounting and limits, one runaway script spends the month's budget.
+
+A **model gateway** answers all three in one place, in front of the models. Features depend on the gateway, not on a model, so tiers, prices and limits are configuration.
+
+```mermaid
+flowchart TB
+  R["Request<br/>team + prompt"] --> RT["TierRouter<br/>rules or LLM"]
+  RT -- "short · direct" --> FT["FAST tier<br/>small model · cheap"]
+  RT -- "analysis · code · long" --> ST["STRONG tier<br/>large model · pricey"]
+  FT & ST --> B["TokenBudgetAdvisor<br/>over budget → 429<br/>cap maxTokens · book usage"]
+  B --> M["Model server"]
+  M -- "error / timeout" --> FB["Fallback: other tier<br/>circuit open 30 s"]
+  B --> U[("ai_usage<br/>tokens · cost per team")]
+```
+
+### Behind the scenes
+
+1. `ModelGateway.ask(team, prompt, tier)` asks `TierRouter` for a tier unless the caller chose one. The **rules** router (default) sends a prompt to the strong tier when it is long (over 700 characters), contains code, asks for analysis (compare, trade-offs, recommend, step by step…) or asks three or more questions; everything else goes to the fast tier. The reason is returned, so routing is explainable. With `acme.gateway.router=llm`, the fast model classifies the request with structured output instead, and the rules take over if that call fails.
+2. The gateway calls the chosen tier with `.options(ChatOptions.builder().model(...))` and the team and tier as advisor parameters. Tier models and prices come from `acme.gateway.fast` / `strong`.
+3. `TokenBudgetAdvisor` runs inside that call. It estimates the prompt's tokens and compares them with the team's remaining daily budget from `ai_usage`. If the team can't afford the prompt plus a minimal answer, it throws `BudgetExceededException` **before any model call**, which becomes HTTP 429 with `Retry-After` (midnight UTC). Otherwise it caps `maxTokens` at the smaller of the tier's limit and what the team can still afford, so one long answer can't overshoot.
+4. After the call, the advisor books the provider-reported token usage (or an estimate when the server reports none) and the cost at the tier's prices into `ai_usage`, and returns a `Booking` in the response context.
+5. If the call fails (an exception from the model client, a timeout, a model that isn't loaded), the gateway records the attempt, **opens the circuit** for that tier for 30 seconds and retries on the other tier. While a circuit is open, the tier is skipped without waiting for another timeout. A budget rejection is never retried on another tier: it is a policy decision, not a fault.
+6. The response lists every attempt (tier, model, outcome, error, time), the routing decision and the booking. Counters `acme.gateway.calls{tier, outcome}`, `acme.gateway.fallbacks{from, to}` and `acme.gateway.rejected{reason}` go to Prometheus like the other metrics.
+
+The UI has a **Simulate outage** switch per tier to show fallback and the circuit breaker without stopping LM Studio, and the marketing team has a 3,000-token budget so the 429 is a few clicks away.
+
+### Design decisions and lessons
+
+- Default local tiers are `qwen3-1.7b` (fast) and `qwen3-4b` (strong). On a 4 GB GPU LM Studio swaps models on demand, so the first call to a tier is slow. With the `openai` profile, set `OPENAI_FAST_MODEL` and `OPENAI_STRONG_MODEL` and the real prices.
+- Token estimates (4 characters per token) are only for the up-front check and for servers that report no usage. A tokenizer library such as JTokkit gives exact counts for a known model.
+- Budgets here are per team and per day, kept in Postgres. Real gateways add per-user limits, requests-per-minute rate limits and monthly money budgets; the advisor is the place for them.
+- Dedicated gateways (LiteLLM, Portkey, Kong AI Gateway, cloud API gateways) do the same as a separate service. Doing it in-app with an advisor keeps the demo self-contained and shows the moving parts.
+
+**In the code:** `gateway/ModelGateway.java`, `gateway/TierRouter.java`, `gateway/TokenBudgetAdvisor.java`, `gateway/UsageLedger.java`, `gateway/GatewayController.java`, `db/migration/V4__gateway_usage.sql`, `test/…/ModelGatewayIT.java`, `test/…/TierRouterTest.java`
+
+---
+
+## 14. Long-term memory
+
+*Use case: Ava, the support assistant from demo 1, remembers the customer across conversations, and the customer can see and delete what she remembers.*
+
+### The idea
+
+Demo 1's memory is **short-term**: the messages of one conversation, replayed into each call. Start a new conversation and Ava knows nothing. **Long-term memory** is what the assistant knows *about the customer*: name, plan, devices, open problems, preferences. It is kept as short facts in its own store and brought into every new conversation.
+
+Three things make it work in practice:
+- **Selective writing.** Only durable facts are stored, not every message. A model decides, because "worth remembering" is a judgment call.
+- **Updating, not just appending.** "I upgraded to Ultra" must *replace* "is on the Pro plan", or the assistant will contradict itself.
+- **Control.** The customer can see every memory and delete any of them, or all (the GDPR right to erasure). Sensitive data never gets stored.
+
+```mermaid
+flowchart TB
+  M["Customer message"] --> RC["Recall<br/>profile facts + similar memories<br/>this customer only"]
+  RC --> SP["System prompt<br/>+ 'What you remember…'"]
+  SP --> L["LLM answers<br/>+ short-term chat memory"]
+  L --> X["MemoryExtractor<br/>structured output:<br/>remember · replaces · forget"]
+  X --> W["Write<br/>mask PII · add / replace / delete"]
+  W --> DB[("pgvector<br/>long_term_memory")]
+  DB --> RC
+```
+
+### Behind the scenes
+
+1. `MemoryAssistantService` builds a ChatClient with demo 1's system prompt and two advisors: `MessageChatMemoryAdvisor` (short-term, per conversation) and `LongTermMemoryAdvisor` (per customer).
+2. **Recall**, before the call: `LongTermMemoryStore.recall` returns the customer's *profile* facts (name, plan), which matter for almost every message, plus up to 5 memories most similar to the new message (similarity ≥ 0.5). Every search is filtered on `customerId`, so a conversation can never see another customer's memories. The facts are appended to the system prompt under "What you remember about this customer… (may be outdated; the customer's own words in this conversation win)".
+3. **Write**, after the call: `MemoryExtractor` sends the customer's message and the recalled facts to the model with structured output: `remember` (new or changed facts, each with a `kind` and an optional `replaces`) and `forget` (things the customer asked to be forgotten).
+4. `LongTermMemoryStore.remember` masks card numbers, emails and phone numbers with demo 2's `PiiRedactor`. It then replaces the fact the model named in `replaces` (exact match, else the closest above 0.8 similarity). Without a `replaces`, a stored fact at least 0.9 similar is treated as an older wording of the same fact and replaced too. Anything else is added. Each fact is embedded on its text alone, with the bookkeeping metadata excluded, like the semantic cache.
+5. "Please forget that I work from home" comes back in `forget`, and the closest matching memory is deleted. The page lists every memory with a delete button, and **Forget everything** deletes all of the customer's memories.
+6. The reply carries what was recalled and what changed (added, updated with the previous text, forgotten), so the page shows memory at work on every turn.
+
+### Design decisions and lessons
+
+- Letting the model name the fact a new one replaces is more reliable than similarity alone. "On the Pro plan" and "upgraded to Ultra" may not be similar enough to match, while "owns an iPhone" and "owns a laptop" may be too similar. Similarity is only the fallback for near-identical rewordings.
+- Extraction is one extra model call per turn, run synchronously so the demo can show its result. In production it usually runs in the background after the answer is sent.
+- Memory is long-lived and is shown to the model in every later conversation, so it gets the same care as any personal data store: masked on write, scoped per customer, listable and deletable, and capped at 50 facts per customer.
+- Memories belong to an embedding model like the cache: after switching models, drop `long_term_memory` (or re-embed it).
+
+**In the code:** `memory/LongTermMemoryAdvisor.java`, `memory/LongTermMemoryStore.java`, `memory/MemoryExtractor.java`, `memory/MemoryAssistantService.java`, `memory/MemoryController.java`, `test/…/LongTermMemoryIT.java`

@@ -30,6 +30,8 @@
     <a href="#sql" data-nav="sql"><b>10</b> Text-to-SQL</a>
     <a href="#cache" data-nav="cache"><b>11</b> Semantic cache</a>
     <a href="#a2a" data-nav="a2a"><b>12</b> Multi-agent (A2A)</a>
+    <a href="#gateway" data-nav="gateway"><b>13</b> Model gateway</a>
+    <a href="#memory" data-nav="memory"><b>14</b> Long-term memory</a>
     <div class="navgroup">Learn</div>
     <a href="concepts.html"><b>?</b> Concepts guide</a>
   </nav>
@@ -113,7 +115,9 @@
       <details class="how"><summary>How it works</summary>
         <ul>
           <li>Ingestion (ETL): <code>TikaDocumentReader</code> (PDF, DOCX, MD…) → <code>TokenTextSplitter</code> → metadata (source, category, sha256) → <code>PgVectorStore</code>.</li>
-          <li>Answering: <code>RetrievalAugmentationAdvisor</code> with <code>VectorStoreDocumentRetriever</code> (top-k, similarity threshold, metadata filter).</li>
+          <li>Answering: <code>RetrievalAugmentationAdvisor</code> with a custom <code>DocumentRetriever</code> (top-k, similarity threshold, category filter).</li>
+          <li><b>Hybrid retrieval</b> (default): vector search and Postgres full-text search run over the same chunks and are merged with <b>reciprocal rank fusion</b>. Keyword search catches exact terms (ext. 4357, Intune, 1Password) that embeddings blur.</li>
+          <li><b>Reranking</b> (optional): a wider candidate set is re-scored against the question by the LLM (or a cross-encoder <code>/rerank</code> API) and cut to the best 4; irrelevant chunks are dropped.</li>
           <li><code>ContextualQueryAugmenter</code> numbers the sources for citations and answers "not found" when nothing relevant is retrieved.</li>
         </ul>
       </details>
@@ -121,8 +125,15 @@
       <form class="composer" id="ragForm">
         <input id="ragInput" placeholder="Ask about leave, travel, remote work, IT security, benefits…" autocomplete="off">
         <select id="ragCategory"><option value="">All categories</option><option>HR</option><option>IT</option><option>FINANCE</option></select>
+        <select id="ragRetrieval" title="Retrieval strategy"><option value="HYBRID">Hybrid</option><option value="VECTOR">Vector only</option><option value="KEYWORD">Keyword only</option></select>
+        <label class="check" title="Re-score the candidates against the question (one extra model call)"><input type="checkbox" id="ragRerank"> Rerank</label>
         <button type="submit">Ask</button>
       </form>
+      <div class="row">
+        <button class="ghost" id="ragCompare">Compare retrieval strategies</button>
+        <span class="hint">Retrieval only, no answer: what vector, keyword, hybrid (and reranked, if ticked) each find for the question above.</span>
+      </div>
+      <div id="ragCompareOut"></div>
       <div id="ragOut"></div>
       <h2>Knowledge base</h2>
       <form class="row" id="uploadForm">
@@ -196,6 +207,7 @@
           <li><code>ChatClient…entity(Invoice.class)</code> with <code>useProviderStructuredOutput()</code>: the JSON schema of the Java record is sent as <code>response_format</code> — the model can only produce matching JSON.</li>
           <li>Jakarta Bean Validation enforces business rules the schema can't express (custom <code>@TotalsMatch</code>: line items = subtotal, subtotal + tax = total).</li>
           <li>Violations are fed back for another attempt; if the document itself is wrong, the result is flagged <b>needsReview</b> for a human.</li>
+          <li><b>Multimodal input:</b> a scanned or photographed invoice is sent as an image to a vision-language model (<code>.user(u -&gt; u.text(…).media(…))</code>), with the same schema, validation and retries. No separate OCR step.</li>
         </ul>
       </details>
       <div class="row">
@@ -204,6 +216,14 @@
       <div class="examples" id="extractExamples"></div>
       <textarea id="extractInput" rows="12" placeholder="Paste an invoice email or a meeting transcript…"></textarea>
       <div class="row"><button id="extractRun">Extract</button></div>
+      <h2>Or: a scanned or photographed invoice</h2>
+      <div class="row">
+        <input type="file" id="extractImage" accept="image/png,image/jpeg,image/webp">
+        <button class="ghost" id="extractSampleImage">Use the sample scan</button>
+        <button id="extractImageRun" disabled>Extract from image</button>
+        <span class="hint" id="extractImageHint">Read by the vision model.</span>
+      </div>
+      <img id="extractPreview" class="preview" alt="Invoice image to extract" hidden>
       <div id="extractOut"></div>
     </section>
 
@@ -399,6 +419,76 @@
       <div id="a2aFlowOut"></div>
       <h2>Recent A2A calls from this app</h2>
       <div id="a2aExchanges"></div>
+    </section>
+
+    <!-- ================================================================ 13 MODEL GATEWAY -->
+    <section id="gateway" class="page" hidden>
+      <div class="pagehead">
+        <h1><span class="num">13</span> Model gateway: routing, fallback, budgets</h1>
+        <p class="usecase">Use case: <b>Acme's internal AI gateway</b> — every team's requests go through one place that picks the model, survives outages and keeps each team inside its daily token budget.</p>
+        <a class="deeplink" href="concepts.html#s13">How this works behind the scenes →</a>
+      </div>
+      <details class="how"><summary>How it works</summary>
+        <ul>
+          <li><b>Routing:</b> <code>TierRouter</code> sends short, direct requests to the <b>fast</b> tier (small, cheap model) and analysis, code or long prompts to the <b>strong</b> tier. Rules by default; an LLM router is one setting away.</li>
+          <li><b>Fallback:</b> if the chosen tier fails (timeout, error, model not loaded), the gateway retries on the other tier. A failed tier is skipped for 30 s (circuit breaker), so later requests don't wait for the same timeout.</li>
+          <li><b>Budgets:</b> <code>TokenBudgetAdvisor</code> rejects a team over its daily budget with HTTP 429 <i>before</i> calling a model, caps <code>maxTokens</code> at what the team can still afford, and books tokens and cost per team.</li>
+        </ul>
+      </details>
+      <div id="gwTiers"></div>
+      <div class="row">
+        <label>Team <select id="gwTeam"></select></label>
+        <label>Tier <select id="gwTier"><option value="">Auto (router decides)</option><option>FAST</option><option>STRONG</option></select></label>
+        <button class="ghost" id="gwRefresh">Refresh</button>
+        <button class="ghost danger" id="gwReset">Reset today's usage</button>
+      </div>
+      <div class="examples" id="gwExamples"></div>
+      <form class="composer" id="gwForm">
+        <input id="gwInput" placeholder="Ask anything; the gateway picks the model…" autocomplete="off">
+        <button type="submit">Send</button>
+      </form>
+      <div id="gwOut"></div>
+      <h2>Team budgets today</h2>
+      <div id="gwBudgets"></div>
+      <h2>Recent calls</h2>
+      <div id="gwRecent"></div>
+    </section>
+
+    <!-- ================================================================ 14 LONG-TERM MEMORY -->
+    <section id="memory" class="page" hidden>
+      <div class="pagehead">
+        <h1><span class="num">14</span> Long-term memory</h1>
+        <p class="usecase">Use case: <b>Ava remembers the customer across conversations</b> — name, plan, devices, open problems and preferences — and the customer can see and delete what she remembers.</p>
+        <a class="deeplink" href="concepts.html#s14">How this works behind the scenes →</a>
+      </div>
+      <details class="how"><summary>How it works</summary>
+        <ul>
+          <li><b>Short-term memory</b> (demo 1) is the conversation so far. <b>Long-term memory</b> is what Ava knows about the customer, kept in its own pgvector table and carried into every new conversation.</li>
+          <li><b>Write:</b> after each turn, <code>MemoryExtractor</code> (structured output) picks durable facts from the customer's message. A fact close to a stored one <b>replaces</b> it (Pro → Ultra); card numbers and contact details are masked first.</li>
+          <li><b>Recall:</b> before each turn, <code>LongTermMemoryAdvisor</code> finds the customer's memories related to the message and adds them to the system prompt. Only that customer's memories are searched.</li>
+          <li><b>Control:</b> the customer can say "forget that…", and the list below shows every memory with a delete button (right to be forgotten).</li>
+        </ul>
+      </details>
+      <div class="row">
+        <label>Customer <input id="memCustomer" value="priya" maxlength="40"></label>
+        <label>Conversation <input id="memConv" maxlength="36"></label>
+        <button class="ghost" id="memNew">New conversation</button>
+        <button class="ghost danger" id="memForgetAll">Forget everything</button>
+      </div>
+      <div class="examples" id="memExamples"></div>
+      <div class="cols">
+        <div>
+          <div class="chatlog" id="memLog"></div>
+          <form class="composer" id="memForm">
+            <input id="memInput" placeholder="Message Ava…" autocomplete="off">
+            <button type="submit">Send</button>
+          </form>
+        </div>
+        <div>
+          <h2>What Ava remembers about this customer</h2>
+          <div id="memList"></div>
+        </div>
+      </div>
     </section>
 
   </main>

@@ -7,12 +7,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
+import com.acme.ai.gateway.BudgetExceededException;
+import com.acme.ai.gateway.ModelGateway.AllTiersFailedException;
 import com.acme.ai.guardrails.GuardrailViolationException;
 
 /**
@@ -44,6 +48,36 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 		return problem;
 	}
 
+	/** Over budget: 429 with Retry-After, so well-behaved clients wait for the daily reset. */
+	@ExceptionHandler(BudgetExceededException.class)
+	ResponseEntity<ProblemDetail> overBudget(BudgetExceededException ex) {
+		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.TOO_MANY_REQUESTS, ex.getMessage());
+		problem.setType(URI.create("https://acme.example/problems/token-budget-exceeded"));
+		problem.setTitle("Token budget exceeded");
+		problem.setProperty("team", ex.getTeam());
+		problem.setProperty("budget", ex.getBudget());
+		problem.setProperty("used", ex.getUsed());
+		problem.setProperty("resetsAt", ex.getResetsAt().toString());
+		long seconds = Math.max(1, java.time.Duration.between(java.time.Instant.now(), ex.getResetsAt()).toSeconds());
+		return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+			.header(HttpHeaders.RETRY_AFTER, String.valueOf(seconds))
+			.body(problem);
+	}
+
+	@ExceptionHandler(AllTiersFailedException.class)
+	ProblemDetail allTiersFailed(AllTiersFailedException ex) {
+		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+		problem.setTitle("No model available");
+		problem.setProperty("attempts", ex.getAttempts());
+		problem.setProperty("hint", "Every tier failed or its circuit is open. Check the LLM server, or end the simulated outage.");
+		return problem;
+	}
+
+	@ExceptionHandler(IllegalArgumentException.class)
+	ProblemDetail badRequest(IllegalArgumentException ex) {
+		return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
+	}
+
 	@ExceptionHandler(NotFoundException.class)
 	ProblemDetail notFound(NotFoundException ex) {
 		return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
@@ -61,6 +95,10 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 		Throwable guardrail = findCause(ex, GuardrailViolationException.class);
 		if (guardrail != null) {
 			return guardrail((GuardrailViolationException) guardrail);
+		}
+		Throwable overBudget = findCause(ex, BudgetExceededException.class);
+		if (overBudget != null) {
+			return overBudget((BudgetExceededException) overBudget).getBody();
 		}
 		if (isLlmConnectivityProblem(ex)) {
 			log.warn("LLM call failed: {}", ex.toString());

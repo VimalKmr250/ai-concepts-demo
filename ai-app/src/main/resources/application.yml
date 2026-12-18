@@ -102,11 +102,23 @@ acme:
     # Reset both for models that don't need it (the openai profile does).
     system-prompt-suffix: ${LLM_SYSTEM_PROMPT_SUFFIX:/no_think}
     strip-thinking: true
+    # vision-language model for scanned/photographed invoices (demo 6); empty = the chat model
+    vision-model: ${VISION_MODEL:qwen/qwen3-vl-4b}
   rag:
     top-k: 4
     similarity-threshold: 0.55
     rewrite-query: false               # extra LLM call; enable for chatty/ambiguous questions
     ingest-on-startup: true
+    retrieval: hybrid                  # vector | keyword | hybrid (keyword + vector, reciprocal rank fusion)
+    candidates: 12                     # chunks per retriever before fusion / reranking
+    keyword-min-coverage: 0.3          # share of the question's terms a keyword hit must contain
+    rerank:
+      enabled: false                   # default for requests that don't choose; the UI has a switch
+      type: llm                        # llm (chat model judges) | api (Cohere-compatible /rerank, e.g. a cross-encoder)
+      min-score: 3                     # llm: drop chunks scored below this (0-10)
+      api-url: ${RERANK_API_URL:}      # api: e.g. http://localhost:8083/v1/rerank
+      api-model: ${RERANK_API_MODEL:bge-reranker-v2-m3}
+      api-key: ${RERANK_API_KEY:}
   guardrails:
     llm-injection-classifier: false    # heuristic check always runs; LLM classifier is optional
     allowed-topics: banking, accounts, cards, payments, loans, transfers, fees, fraud, branches, mortgages, savings
@@ -125,6 +137,30 @@ acme:
     allowed-tables: employee, asset, ticket   # Text-to-SQL may read only these (demo 10)
     max-rows: 200
     timeout-seconds: 3
+  gateway:
+    # model tiers behind the gateway (demo 13); prices are USD per million tokens, for cost reports
+    router: rules                      # rules (heuristics, no extra call) | llm (the fast model classifies)
+    fast:
+      model: ${GATEWAY_FAST_MODEL:qwen3-1.7b}
+      max-output-tokens: 400
+      input-price-per-million: 0.10
+      output-price-per-million: 0.40
+    strong:
+      model: ${GATEWAY_STRONG_MODEL:${CHAT_MODEL:qwen3-4b}}
+      max-output-tokens: 1200
+      input-price-per-million: 2.50
+      output-price-per-million: 10.00
+    circuit-open-for: 30s              # skip a failed tier this long before trying it again
+    default-daily-tokens: 20000
+    budgets:                           # daily tokens per team (reset at midnight UTC)
+      marketing: 3000
+      support: 20000
+      engineering: 60000
+  memory:
+    recall-top-k: 5                    # long-term memories recalled per message (demo 14)
+    recall-threshold: 0.5
+    update-threshold: 0.9              # a fact this similar to a stored one is a rewording and replaces it
+    max-per-customer: 50
   a2a:
     # the procurement team's agent (demo 12); its agent card is read from /.well-known/agent-card.json
     procurement-url: ${PROCUREMENT_AGENT_URL:http://localhost:8082}
