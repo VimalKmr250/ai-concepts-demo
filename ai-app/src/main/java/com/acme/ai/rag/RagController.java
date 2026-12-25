@@ -21,6 +21,8 @@ import org.springframework.web.multipart.MultipartFile;
 import com.acme.ai.rag.IngestionService.IngestResult;
 import com.acme.ai.rag.IngestionService.KbDocument;
 import com.acme.ai.rag.PolicyQaService.Answer;
+import com.acme.ai.rag.PolicyQaService.Comparison;
+import com.acme.ai.rag.PolicyQaService.Settings;
 
 @RestController
 public class RagController {
@@ -39,7 +41,17 @@ public class RagController {
 
 	@PostMapping("/api/rag/ask")
 	public Answer ask(@Valid @RequestBody Question question) {
-		return this.qaService.ask(question.question(), question.category());
+		Settings defaults = this.qaService.defaults();
+		return this.qaService.ask(question.question(), question.category(),
+				new Settings(defaults.topK(), defaults.similarityThreshold(),
+						question.retrieval() != null ? question.retrieval() : defaults.retrieval(),
+						question.rerank() != null ? question.rerank() : defaults.rerank()));
+	}
+
+	/** Retrieval only, every strategy side by side (no answer is generated). */
+	@PostMapping("/api/rag/compare")
+	public Comparison compare(@Valid @RequestBody Question question) {
+		return this.qaService.compare(question.question(), question.category(), Boolean.TRUE.equals(question.rerank()));
 	}
 
 	@GetMapping("/api/docs")
@@ -65,7 +77,17 @@ public class RagController {
 		this.ingestionService.delete(id);
 	}
 
-	public record Question(@NotBlank @Size(max = 1000) String question, Category category) {
+	/**
+	 * @param retrieval vector, keyword or hybrid; null = the configured default
+	 * @param rerank rerank the retrieved chunks; null = the configured default
+	 */
+	public record Question(@NotBlank @Size(max = 1000) String question, Category category, Retrieval retrieval,
+			Boolean rerank) {
+
+		public Question(String question, Category category) {
+			this(question, category, null, null);
+		}
+
 	}
 
 }

@@ -198,3 +198,11 @@ input[type=range] { padding: 0; accent-color: var(--accent); vertical-align: mid
   .cols { grid-template-columns: 1fr; }
   .status { display: none; }
 }
+
+/* demos 3, 6, 13, 14 additions */
+.check { display: inline-flex; align-items: center; gap: .3rem; font-size: .85rem; color: var(--muted); white-space: nowrap; }
+.preview { max-width: 420px; max-height: 360px; border: 1px solid var(--border); border-radius: 8px; margin: .6rem 0; display: block; }
+.compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .6rem; margin: .6rem 0; }
+.compare ol { margin: .3rem 0 0; padding-left: 1.2rem; font-size: .82rem; }
+.compare li { margin-bottom: .35rem; }
+.memchange { font-size: .8rem; margin-top: .25rem; }

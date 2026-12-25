@@ -18,7 +18,10 @@
     { "label": "Hotel cap London", "text": "What is the hotel limit in London?", "category": "FINANCE" },
     { "label": "Lost laptop", "text": "I lost my laptop at the airport. What do I do?", "category": "IT" },
     { "label": "Learning budget (PDF)", "text": "How much is the learning budget and does it roll over?" },
-    { "label": "Not in handbook", "text": "What is the CEO's salary?" }
+    { "label": "Not in handbook", "text": "What is the CEO's salary?" },
+    { "label": "Exact term: ext. 4357 (compare)", "text": "Who answers on ext. 4357?", "compare": true },
+    { "label": "Product name: Intune (compare)", "text": "Do I need Intune on my own phone?", "compare": true },
+    { "label": "Synonyms: vacation (compare)", "text": "How much vacation can I roll into January?", "compare": true }
   ],
   "helpdesk": [
     { "label": "Broken laptop → ticket", "text": "Hi, this is jdoe. My laptop won't boot since this morning and I can't work." },
@@ -80,5 +83,20 @@
       { "label": "Missing department (input-required)", "text": "Order a laptop for tchen" }
     ],
     "helpdesk": "Miguel Garcia's laptop LAP-1502 is broken and out of warranty. Please order a replacement for mgarcia."
-  }
+  },
+  "gateway": [
+    { "label": "FAQ → fast tier", "text": "What are the support hours on Saturdays?", "team": "support" },
+    { "label": "Analysis → strong tier", "text": "Compare our Pro and Ultra plans for a family of five that streams 4K and works from home, and recommend one with reasons.", "team": "support" },
+    { "label": "Code → strong tier", "text": "Why does this throw?\n```java\nList<String> plans = List.of(\"Basic\", \"Pro\");\nplans.add(\"Ultra\");\n```", "team": "engineering" },
+    { "label": "Marketing (3k budget)", "text": "Write five short taglines for the Acme Connect Ultra fibre launch.", "team": "marketing" },
+    { "label": "Force strong tier", "text": "Translate 'Your router will be replaced on Monday' into German.", "team": "support", "tier": "STRONG" }
+  ],
+  "memory": [
+    { "label": "1 · Introduce yourself", "text": "Hi, I'm Priya. I'm on the Pro plan, I work from home, and my Wi-Fi drops every evening around 8 pm." },
+    { "label": "2 · Preference", "text": "By the way, please contact me by email rather than phone. My card 4111 1111 1111 1111 is on file for billing." },
+    { "label": "3 · New conversation: recall", "text": "Hi again! Any update on my problem?", "newConversation": true },
+    { "label": "4 · A fact changes", "text": "Good news: I upgraded to the Ultra plan yesterday.", "newConversation": true },
+    { "label": "5 · Forget something", "text": "Please forget that I work from home." },
+    { "label": "6 · What do you know?", "text": "What do you know about me?", "newConversation": true }
+  ]
 }

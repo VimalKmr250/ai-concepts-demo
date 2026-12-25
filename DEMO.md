@@ -2,7 +2,7 @@
 
 This is a click-by-click walkthrough for presenting the showcase.
 
-**Setup:** start the apps as described in the [README](README.md) (ai-app, mcp-server for demo 7, procurement-agent for demo 12), then open http://localhost:8080. Every demo page has **Try** buttons with prepared inputs, and the same calls are in [http/requests.http](http/requests.http).
+**Setup:** start the apps as described in the [README](README.md) (ai-app, mcp-server for demo 7, procurement-agent for demo 12; a vision model for the image part of demo 6 and a small fast model for demo 13), then open http://localhost:8080. Every demo page has **Try** buttons with prepared inputs, and the same calls are in [http/requests.http](http/requests.http).
 
 **Timing:** the times below are for qwen3-4b on a 4 GB laptop GPU. Hosted models are much faster.
 
@@ -55,6 +55,18 @@ Then upload your own PDF under **Knowledge base** and ask about it. Uploading th
 
 **Point out:** the ETL steps (Tika → TokenTextSplitter → metadata → pgvector); `RetrievalAugmentationAdvisor` with top-k, threshold and a metadata filter; numbered sources, with each one marked *cited* or *retrieved, not cited*.
 
+**Hybrid search and reranking (about 2 min).** Retrieval defaults to **Hybrid**. Each source shows a badge with its vector and keyword rank.
+
+| Try button | Expected result |
+|---|---|
+| **Exact term: ext. 4357 (compare)** | The comparison table: **vector** finds nothing above the threshold (the question has almost no meaning to embed), **keyword** finds the IT helpdesk chunk with the literal "4357", **hybrid** keeps it. |
+| **Product name: Intune (compare)** | Keyword search ranks the BYOD/Intune chunk first; hybrid puts it on top. |
+| **Synonyms: vacation (compare)** | The opposite case: "vacation" and "roll into January" don't appear in the handbook, so **keyword** finds little, while **vector** finds the leave carry-over chunk. Hybrid gets both right. |
+
+Tick **Rerank** and compare again: a fourth column shows the reranker's 0–10 score per chunk, and weak chunks drop out. Then ask *"Who answers on ext. 4357?"* with retrieval set to **Vector** and again with **Hybrid**: the first says "not found", the second answers with the helpdesk.
+
+**Point out:** fusion uses ranks, not scores; keyword search is plain Postgres full-text with a GIN index, no extra search engine; the reranker is a `DocumentPostProcessor` in the same RAG pipeline, either an LLM judge or a cross-encoder `/rerank` API.
+
 ## 4 · Tools with human-in-the-loop (about 4 min)
 
 **Story:** the IT helpdesk agent can look up employees and laptops and open tickets by itself, but a person must approve password resets and hardware loans.
@@ -89,7 +101,9 @@ The five workflow patterns from Anthropic's *Building effective agents*, each on
 | **Invoice → Total doesn't add up** | **NEEDS HUMAN REVIEW**: `total: subtotal 1279.0 + tax 0.0 = 1279.0 but total is 1379.0`. The re-check returns the same values, so the system escalates instead of letting the model "fix" the numbers. |
 | **Meeting notes → Launch sync transcript** | A summary, 2–3 decisions, and action items for Tom (HIGH), Mei, Luis and Sara (LOW) with resolved due dates. *A 4B model sometimes gets a relative date off by a few days.* |
 
-**Point out:** the JSON schema is generated from a Java record and sent as `response_format`, which LM Studio enforces with grammar-constrained decoding. Bean Validation checks what the schema can't.
+**Image input.** Click **Use sample scan** (or upload a PNG/JPEG/WebP photo of an invoice), then **Extract from image**. Expected: **VALID**, Northwind invoice NW-2026-0412, EUR, subtotal 782.50 + VAT 148.68 = 931.18, with line items read from the table in the picture. *Needs a vision model (`VISION_MODEL`); a 4B vision model sometimes misreads a digit, and then the totals check sends it to human review instead of passing it.*
+
+**Point out:** the JSON schema is generated from a Java record and sent as `response_format`, which LM Studio enforces with grammar-constrained decoding. Bean Validation checks what the schema can't. The image path uses the same schema, validation and retry; only the input and the model differ.
 
 ## 7 · MCP server + client (about 3 min)
 
@@ -178,3 +192,39 @@ Start `procurement-agent` first (port 8082). Its budgets live in memory, so rest
 Stop `procurement-agent` and send a message: the page shows HTTP 503 with a hint to start it.
 
 **Point out:** the helpdesk agent never sees the procurement agent's prompt, tools or model, only the card and the task. And the facts other agents rely on (which department pays, the total, the budget check, the PR number) are enforced in code, because the 4B model got each of them wrong at least once while this demo was built.
+
+## 13 · Model gateway (about 4 min)
+
+**Story:** every Acme team's AI requests go through one gateway. It chooses a cheap fast model or a strong model per request, keeps answering when a model is down, and stops a team at its daily token budget.
+
+| Try button | Expected result |
+|---|---|
+| **FAQ → fast tier** | Routed to **FAST** ("short, direct question"). The answer comes from the small model; the booking shows tokens and a cost of a fraction of a cent. |
+| **Analysis → strong tier** | Routed to **STRONG** ("asks for analysis or a recommendation"). Higher cost per token, longer answer. |
+| **Code → strong tier** | Routed to **STRONG** ("contains code"). The answer explains `List.of` is immutable. |
+| **Force strong tier** | The router is skipped ("chosen by the caller"). |
+
+1. **Fallback:** switch **Simulate outage** on for FAST, then click **FAQ → fast tier** again. The attempts list shows FAST *failed* (simulated outage) and STRONG *answered*; the tier status shows FAST's circuit **open** for 30 s. Ask again within 30 s: FAST is *skipped* without waiting. Switch the outage off.
+2. **Budget:** click **Marketing (3k budget)** a few times. The usage table fills up, the gateway caps each answer's `maxTokens` to what is left, and then returns **HTTP 429 Budget exceeded** with *resets at* midnight UTC, without calling a model. Support and engineering still work. **Reset usage** clears the ledger.
+3. Put both tiers into outage: **HTTP 503**, with every attempt listed.
+
+**Point out:** features call the gateway, not a model, so tiers and prices are configuration; a budget rejection is never retried on another tier; Prometheus gets `acme.gateway.calls`, `fallbacks` and `rejected`. Without the fast model loaded, every FAST request falls back to STRONG, which is the fallback working, not a bug.
+
+## 14 · Long-term memory (about 4 min)
+
+**Story:** Ava from demo 1 remembers each customer across conversations. The customer can see everything she remembers and delete it.
+
+Use a fresh customer id (the page suggests one) and click the samples in order. Each reply shows what was **recalled** and what **changed**; the panel on the right lists the stored memories.
+
+| Step | Expected result |
+|---|---|
+| **1 · Introduce yourself** | Ava helps with the Wi-Fi. Changes: **added** *name is Priya*, *on the Pro plan*, *works from home*, *Wi-Fi drops every evening around 8 pm*. |
+| **2 · Preference** | **Added** *prefers email contact*. The card number is **not** stored: if the model picks it up, it is saved as `[CARD]`. |
+| **3 · New conversation: recall** | A new conversation id, so demo 1's chat memory is empty, yet Ava greets Priya by name and asks about the evening Wi-Fi drops. **Recalled** lists the facts used. |
+| **4 · A fact changes** | **Updated** *on the Pro plan* → *on the Ultra plan* (the old text is shown). Only one plan fact remains. |
+| **5 · Forget something** | **Forgotten** *works from home*. |
+| **6 · What do you know?** | Ava lists what she remembers: name, Ultra plan, email preference, the Wi-Fi problem; not the home-working fact. |
+
+Delete a single memory with its ✕, or click **Forget everything** and start a new conversation: Ava no longer knows Priya.
+
+**Point out:** short-term memory (demo 1) is one conversation's messages, long-term memory is facts about the customer; extraction is a second, structured-output model call after the answer; the model names the fact a new one replaces, which works where similarity alone fails (Pro vs Ultra); every lookup is filtered by customer, PII is masked before storage, and deletion is one call. *A 4B model sometimes stores a fact twice or misses one; the panel makes that visible.*

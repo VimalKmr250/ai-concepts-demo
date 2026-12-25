@@ -1,7 +1,8 @@
 # Hosted OpenAI (or any OpenAI-compatible provider). No code changes needed - only config.
 #   OPENAI_API_KEY=sk-...  OPENAI_CHAT_MODEL=<model id>  ./mvnw -pl ai-app spring-boot:run -Dspring-boot.run.profiles=openai
 #
-# NOTE: switching embedding models changes vector dimensions. Re-index by restarting once with
+# NOTE: switching embedding models changes vector dimensions. Drop the semantic_cache and
+# long_term_memory tables, and re-index the handbook by restarting once with
 #   --spring.ai.vectorstore.pgvector.remove-existing-vector-store-table=true
 spring:
   ai:
@@ -22,3 +23,11 @@ acme:
   llm:
     system-prompt-suffix: ""
     strip-thinking: false
+    # image input (demo 6): most current hosted chat models accept images
+    vision-model: ${OPENAI_VISION_MODEL:${OPENAI_CHAT_MODEL}}
+  gateway:
+    # demo 13: a small and a large model of the provider; set the prices to your provider's list prices
+    fast:
+      model: ${OPENAI_FAST_MODEL:${OPENAI_CHAT_MODEL}}
+    strong:
+      model: ${OPENAI_STRONG_MODEL:${OPENAI_CHAT_MODEL}}

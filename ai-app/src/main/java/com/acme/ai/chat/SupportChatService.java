@@ -23,7 +23,7 @@ import com.acme.ai.config.AiClients;
 @Service
 public class SupportChatService {
 
-	static final String SYSTEM_PROMPT = """
+	public static final String SYSTEM_PROMPT = """
 			You are "Ava", the customer-support assistant of Acme Connect, a home broadband provider.
 			Plans: Basic (100 Mbps, EUR 25/month), Pro (500 Mbps + Wi-Fi 6 router, EUR 40/month),
 			Ultra (1 Gbps + mesh Wi-Fi, EUR 60/month).
